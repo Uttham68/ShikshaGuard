@@ -89,6 +89,8 @@ class Proposal(Base):
     ai_summary              = Column(Text, nullable=True)
     dynamic_fields          = Column(JSON, nullable=True)
     status                  = Column(String(20), default="Pending", index=True)
+    admin_note              = Column(Text, nullable=True)
+    decided_at              = Column(DateTime, nullable=True)
 
     __table_args__ = (
         Index("ix_proposals_school_type", "school_pseudocode", "intervention_type"),

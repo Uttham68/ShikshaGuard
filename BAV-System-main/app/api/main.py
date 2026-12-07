@@ -225,6 +225,11 @@ class ValidateByIdRequest(BaseModel):
     proposal_id: int = Field(..., ge=1)
 
 
+class AdminDecisionRequest(BaseModel):
+    decision:   Literal["Accept", "Hold", "Reject"]
+    admin_note: Optional[str] = Field(None, max_length=1000)
+
+
 class AdvancedAnomalyRequest(BaseModel):
     school_pseudocode:    str
     funding_requested:    float            = Field(0, ge=0)
@@ -410,11 +415,17 @@ def my_proposals(
             "intervention_type": p.intervention_type,
             "funding_requested": p.funding_requested,
             "status":            p.status,
+            "admin_note":        p.admin_note,
+            "decided_at":        p.decided_at.isoformat() if p.decided_at else None,
             "submitted_at":      p.submitted_at.isoformat() if p.submitted_at else None,
-            "verdict":           vr.verdict      if vr else None,
-            "confidence":        vr.confidence   if vr else None,
-            "risk_score":        vr.risk_score   if vr else None,
-            "risk_level":        vr.risk_level   if vr else None,
+            "verdict":           vr.verdict          if vr else None,
+            "confidence":        vr.confidence       if vr else None,
+            "risk_score":        vr.risk_score       if vr else None,
+            "risk_level":        vr.risk_level       if vr else None,
+            "is_anomaly":        vr.is_anomaly       if vr else False,
+            "ai_explanation":    vr.ai_explanation   if vr else None,
+            "rule_violations":   vr.rule_violations  if (vr and vr.rule_violations) else [],
+            "validated_at":      vr.validated_at.isoformat() if (vr and vr.validated_at) else None,
         })
     return {"proposals": result, "total": len(result)}
 
@@ -594,7 +605,7 @@ def validate_proposal_endpoint(
         proposal_letter=req.proposal_letter,
         dynamic_fields=req.dynamic_fields,
         ai_summary=ai_summary,
-        status=result["verdict"],
+        status="Validated",
     )
     try:
         db.add(proposal)
@@ -608,6 +619,7 @@ def validate_proposal_endpoint(
 
     return {
         "proposal_id":         proposal.id,
+        "proposal_status":     proposal.status,
         "school_pseudocode":   req.school_pseudocode,
         "school_name":         school_name,
         "verdict":             result["verdict"],
@@ -630,10 +642,10 @@ def validate_proposal_endpoint(
 @app.post("/proposal/validate-by-id")
 def validate_by_id(
     req:          ValidateByIdRequest,
-    current_user: User    = Depends(require_principal),
+    current_user: User    = Depends(require_admin),
     db:           Session = Depends(get_db),
 ):
-    """Validate (or re-validate) an already-submitted proposal by its DB id."""
+    """Validate (or re-validate) an already-submitted proposal by its DB id (Admin only)."""
     proposal = db.query(Proposal).filter(Proposal.id == req.proposal_id).first()
     if not proposal:
         raise HTTPException(status_code=404, detail=f"Proposal {req.proposal_id} not found")
@@ -681,7 +693,8 @@ def validate_by_id(
 
     try:
         _upsert_validation_result(db, proposal.id, result)
-        proposal.status = result["verdict"]
+        if proposal.status not in ("Accept", "Hold", "Reject"):
+            proposal.status = "Validated"
         db.commit()
     except Exception:
         db.rollback()
@@ -689,6 +702,9 @@ def validate_by_id(
 
     return {
         "proposal_id":      proposal.id,
+        "proposal_status":  proposal.status,
+        "admin_note":       proposal.admin_note,
+        "decided_at":       proposal.decided_at.isoformat() if proposal.decided_at else None,
         "verdict":          result["verdict"],
         "confidence":       result["confidence"],
         "risk_score":       result["risk_score"],
@@ -703,13 +719,40 @@ def validate_by_id(
     }
 
 
+@app.put("/proposal/{proposal_id}/decision")
+def set_proposal_decision(
+    proposal_id:  int,
+    req:          AdminDecisionRequest,
+    current_user: User    = Depends(require_admin),
+    db:           Session = Depends(get_db),
+):
+    """Administrator: finalize a proposal's official status as Accept, Hold, or Reject."""
+    proposal = db.query(Proposal).filter(Proposal.id == proposal_id).first()
+    if not proposal:
+        raise HTTPException(status_code=404, detail=f"Proposal {proposal_id} not found")
+
+    proposal.status = req.decision
+    proposal.admin_note = (req.admin_note or "").strip() or None
+    proposal.decided_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(proposal)
+
+    return {
+        "proposal_id": proposal.id,
+        "status":      proposal.status,
+        "admin_note":  proposal.admin_note,
+        "decided_at":  proposal.decided_at.isoformat() if proposal.decided_at else None,
+        "message":     f"Proposal #{proposal.id} marked as {proposal.status}.",
+    }
+
+
 @app.delete("/proposal/{proposal_id}")
 def delete_proposal(
     proposal_id:  int,
     db:           Session = Depends(get_db),
-    current_user: User    = Depends(get_current_user),
+    current_user: User    = Depends(require_admin),
 ):
-    """Delete a proposal and its validation results."""
+    """Delete a proposal and its validation results (Admin only)."""
     proposal = db.query(Proposal).filter(Proposal.id == proposal_id).first()
     if not proposal:
         raise HTTPException(status_code=404, detail=f"Proposal {proposal_id} not found")
@@ -1021,6 +1064,8 @@ def list_proposals(
             "intervention_type": p.intervention_type,
             "funding_requested": p.funding_requested,
             "status":            p.status,
+            "admin_note":        p.admin_note,
+            "decided_at":        p.decided_at.isoformat() if p.decided_at else None,
             "verdict":           result_row.verdict       if result_row else None,
             "confidence":        result_row.confidence    if result_row else None,
             "risk_score":        result_row.risk_score    if result_row else None,

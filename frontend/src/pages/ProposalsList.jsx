@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useCallback, useRef } from 'react';
+import { Link } from 'react-router-dom';
 import {
     FileSearch,
     Activity,
@@ -13,6 +14,10 @@ import {
     Search,
     ClipboardList,
     Coins,
+    RefreshCw,
+    Clock,
+    PlusCircle,
+    PauseCircle,
 } from 'lucide-react';
 import api from '../api';
 import {
@@ -22,6 +27,7 @@ import {
     EmptyState,
     SkeletonKpiGrid,
     SkeletonTable,
+    SkeletonCards,
     ConfirmDialog,
 } from '../components/UiPrimitives';
 
@@ -32,18 +38,30 @@ const SEVERITY_META = {
     info: { label: 'Info', cls: 'severity-info' },
 };
 
-const STATUS_TABS = ['all', 'Accept', 'Flag', 'Reject', 'Pending'];
+const ADMIN_TABS = ['all', 'Validated', 'Accept', 'Hold', 'Reject', 'Pending'];
+const PRINCIPAL_TABS = ['all', 'Accept', 'Hold', 'Reject', 'Pending'];
 
 const ProposalsList = () => {
     const userRole = localStorage.getItem('role');
+    const isAdmin = userRole === 'admin';
+
     const [proposals, setProposals] = useState([]);
     const [loading, setLoading] = useState(true);
+    const [refreshing, setRefreshing] = useState(false);
+    const [lastChecked, setLastChecked] = useState(null);
     const [error, setError] = useState(null);
     const [searchQuery, setSearchQuery] = useState('');
     const [statusFilter, setStatusFilter] = useState('all');
+    const [dismissedPrincipalAlert, setDismissedPrincipalAlert] = useState(false);
 
     const [deleteTarget, setDeleteTarget] = useState(null);
     const [deleteState, setDeleteState] = useState({ id: null, error: null, success: null });
+
+    const [decisionState, setDecisionState] = useState({
+        saving: false,
+        note: '',
+        banner: null,
+    });
 
     const [modal, setModal] = useState({
         isOpen: false,
@@ -57,9 +75,10 @@ const ProposalsList = () => {
     const simTimerRef = useRef(null);
     const simSeqRef = useRef(0);
 
-    const fetchProposals = useCallback(async () => {
+    const fetchProposals = useCallback(async (isManualRefresh = false) => {
+        if (isManualRefresh) setRefreshing(true);
         try {
-            if (userRole === 'admin') {
+            if (isAdmin) {
                 const response = await api.get('/proposals', { params: { page: 1, page_size: 100 } });
                 const normalized = (response.data.proposals || []).map((p) => ({
                     ...p,
@@ -71,21 +90,30 @@ const ProposalsList = () => {
                 setProposals(response.data.proposals || []);
             }
             setError(null);
+            setLastChecked(new Date());
         } catch (err) {
             setError(err.response?.data?.detail || 'Failed to fetch proposals.');
         } finally {
             setLoading(false);
+            setRefreshing(false);
         }
-    }, [userRole]);
+    }, [isAdmin]);
 
     useEffect(() => {
-        fetchProposals();
+        fetchProposals(false);
         return () => {
             if (simTimerRef.current) clearTimeout(simTimerRef.current);
         };
     }, [fetchProposals]);
 
     const handleValidate = async (proposal_id) => {
+        if (!isAdmin) return;
+        const existingProposal = proposals.find((p) => p.proposal_id === proposal_id);
+        setDecisionState({
+            saving: false,
+            note: existingProposal?.admin_note || '',
+            banner: null,
+        });
         setModal({
             isOpen: true,
             loading: true,
@@ -96,8 +124,13 @@ const ProposalsList = () => {
         });
         try {
             const response = await api.post('/proposal/validate-by-id', { proposal_id });
+            setDecisionState({
+                saving: false,
+                note: response.data?.admin_note || '',
+                banner: null,
+            });
             setModal((prev) => ({ ...prev, loading: false, data: response.data }));
-            fetchProposals();
+            fetchProposals(false);
         } catch (err) {
             setModal((prev) => ({
                 ...prev,
@@ -107,8 +140,60 @@ const ProposalsList = () => {
         }
     };
 
+    const handleAdminDecision = async (decision) => {
+        if (!isAdmin || !modal.currentId) return;
+        setDecisionState((prev) => ({ ...prev, saving: true, banner: null }));
+        try {
+            const response = await api.put(`/proposal/${modal.currentId}/decision`, {
+                decision,
+                admin_note: decisionState.note,
+            });
+            const updated = response.data;
+            setModal((prev) => ({
+                ...prev,
+                data: prev.data
+                    ? {
+                          ...prev.data,
+                          proposal_status: updated.status,
+                          admin_note: updated.admin_note,
+                          decided_at: updated.decided_at,
+                      }
+                    : prev.data,
+            }));
+            setProposals((prev) =>
+                prev.map((p) =>
+                    p.proposal_id === modal.currentId
+                        ? {
+                              ...p,
+                              status: updated.status,
+                              admin_note: updated.admin_note,
+                              decided_at: updated.decided_at,
+                          }
+                        : p
+                )
+            );
+            setDecisionState((prev) => ({
+                ...prev,
+                saving: false,
+                banner: {
+                    type: decision === 'Accept' ? 'success' : decision === 'Hold' ? 'warning' : 'error',
+                    message: updated.message || `Official status updated to ${decision}.`,
+                },
+            }));
+        } catch (err) {
+            setDecisionState((prev) => ({
+                ...prev,
+                saving: false,
+                banner: {
+                    type: 'error',
+                    message: err.response?.data?.detail || 'Could not update proposal decision.',
+                },
+            }));
+        }
+    };
+
     const confirmDelete = async () => {
-        if (!deleteTarget) return;
+        if (!isAdmin || !deleteTarget) return;
         const target = deleteTarget;
         setDeleteState({ id: target.proposal_id, error: null, success: null });
         try {
@@ -184,13 +269,30 @@ const ProposalsList = () => {
         setModal((prev) => ({ ...prev, isOpen: false }));
     };
 
-    if (modal.isOpen) {
+    const renderStatusBadge = (statusVal) => {
+        const s = statusVal || 'Pending';
+        const cls =
+            s === 'Accept'
+                ? 'badge-success'
+                : s === 'Hold' || s === 'Flag'
+                  ? 'badge-warning'
+                  : s === 'Reject'
+                    ? 'badge-danger'
+                    : s === 'Validated'
+                      ? 'badge-info'
+                      : 'badge-neutral';
+        const label = s === 'Validated' ? 'Validated (Awaiting Decision)' : s;
+        return <span className={`badge ${cls}`}>{label}</span>;
+    };
+
+    if (isAdmin && modal.isOpen) {
         const violations = modal.data?.violations || [];
         const baselineRisk = typeof modal.data?.risk_score === 'number' ? modal.data.risk_score : null;
         const riskDelta =
             typeof baselineRisk === 'number' && typeof predictedRisk === 'number'
                 ? predictedRisk - baselineRisk
                 : null;
+        const officialStatus = modal.data?.proposal_status || selectedProposal?.status || 'Pending';
 
         return (
             <div className="validation-page animate-fade-in">
@@ -200,7 +302,7 @@ const ProposalsList = () => {
                         Back to Proposals
                     </button>
                     <div className="validation-toolbar-copy">
-                        <span>AI Validation Workspace</span>
+                        <span>AI Validation &amp; Decision Workspace</span>
                         <strong className="tabular">
                             {selectedProposal ? `Proposal #${selectedProposal.proposal_id}` : 'Proposal review'}
                         </strong>
@@ -214,7 +316,7 @@ const ProposalsList = () => {
                                 <BrainCircuit size={20} />
                             </div>
                             <div>
-                                <h2 id="validation-title">Validation Audit</h2>
+                                <h2 id="validation-title">Validation Audit &amp; Decision</h2>
                                 <p className="tabular">
                                     {selectedProposal
                                         ? `${selectedProposal.school_name} • UDISE ${selectedProposal.school_pseudocode}`
@@ -266,7 +368,7 @@ const ProposalsList = () => {
                                 <div className="validation-analysis">
                                     <div className={`verdict-banner ${verdictTone}`}>
                                         <div>
-                                            <span className="eyebrow">Model Verdict</span>
+                                            <span className="eyebrow">AI Model Recommendation (Advisory)</span>
                                             <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', flexWrap: 'wrap', marginTop: '0.2rem' }}>
                                                 <strong>{modal.data.verdict}</strong>
                                                 {modal.data.risk_level && (
@@ -296,9 +398,106 @@ const ProposalsList = () => {
                                         )}
                                     </div>
 
+                                    {/* Administrator Final Decision Panel */}
+                                    <div className="reasoning-card" style={{ borderColor: 'var(--accent-primary-border)' }}>
+                                        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', marginBottom: '0.85rem' }}>
+                                            <span className="eyebrow" style={{ color: 'var(--accent-blue)' }}>
+                                                Administrator Final Decision
+                                            </span>
+                                            {renderStatusBadge(officialStatus)}
+                                        </div>
+
+                                        {decisionState.banner && (
+                                            <StatusBanner
+                                                type={decisionState.banner.type}
+                                                message={decisionState.banner.message}
+                                                onDismiss={() => setDecisionState((prev) => ({ ...prev, banner: null }))}
+                                            />
+                                        )}
+
+                                        <div className="input-group" style={{ marginBottom: '0.9rem' }}>
+                                            <label className="input-label" htmlFor="admin-decision-note">
+                                                Decision Remark / Feedback for Principal (Optional)
+                                            </label>
+                                            <textarea
+                                                id="admin-decision-note"
+                                                className="input-field"
+                                                rows="2"
+                                                placeholder="Add justification, conditions for Hold, or reason for Reject..."
+                                                value={decisionState.note}
+                                                onChange={(e) =>
+                                                    setDecisionState((prev) => ({ ...prev, note: e.target.value }))
+                                                }
+                                            />
+                                        </div>
+
+                                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.65rem' }}>
+                                            <button
+                                                type="button"
+                                                className="btn"
+                                                disabled={decisionState.saving}
+                                                onClick={() => handleAdminDecision('Accept')}
+                                                style={{
+                                                    flex: 1,
+                                                    background:
+                                                        officialStatus === 'Accept'
+                                                            ? 'var(--status-approved)'
+                                                            : 'var(--status-approved-bg)',
+                                                    color:
+                                                        officialStatus === 'Accept'
+                                                            ? '#ffffff'
+                                                            : 'var(--status-approved)',
+                                                    borderColor: 'var(--status-approved-border)',
+                                                }}
+                                            >
+                                                <CheckCircle2 size={15} />
+                                                Accept Proposal
+                                            </button>
+
+                                            <button
+                                                type="button"
+                                                className="btn"
+                                                disabled={decisionState.saving}
+                                                onClick={() => handleAdminDecision('Hold')}
+                                                style={{
+                                                    flex: 1,
+                                                    background:
+                                                        officialStatus === 'Hold'
+                                                            ? 'var(--status-flagged)'
+                                                            : 'var(--status-flagged-bg)',
+                                                    color:
+                                                        officialStatus === 'Hold'
+                                                            ? '#ffffff'
+                                                            : 'var(--status-flagged)',
+                                                    borderColor: 'var(--status-flagged-border)',
+                                                }}
+                                            >
+                                                <PauseCircle size={15} />
+                                                Put on Hold
+                                            </button>
+
+                                            <button
+                                                type="button"
+                                                className="btn btn-danger"
+                                                disabled={decisionState.saving}
+                                                onClick={() => handleAdminDecision('Reject')}
+                                                style={{
+                                                    flex: 1,
+                                                    background:
+                                                        officialStatus === 'Reject' ? '#e11d48' : undefined,
+                                                    color:
+                                                        officialStatus === 'Reject' ? '#ffffff' : undefined,
+                                                }}
+                                            >
+                                                <XCircle size={15} />
+                                                Reject Proposal
+                                            </button>
+                                        </div>
+                                    </div>
+
                                     <div className="validation-metrics">
                                         <div className="metric-tile">
-                                            <span>Confidence</span>
+                                            <span>AI Confidence</span>
                                             <strong className="tabular">
                                                 {typeof modal.data.confidence === 'number'
                                                     ? `${(modal.data.confidence * 100).toFixed(1)}%`
@@ -342,7 +541,7 @@ const ProposalsList = () => {
                                     </div>
 
                                     <div className="reasoning-card">
-                                        <span className="eyebrow">Reasoning Summary</span>
+                                        <span className="eyebrow">AI Reasoning Summary</span>
                                         <p>{modal.data.ai_explanation || 'No reasoning summary was returned for this validation.'}</p>
                                     </div>
 
@@ -446,37 +645,33 @@ const ProposalsList = () => {
         );
     }
 
-    const renderStatusBadge = (statusVal) => {
-        const s = statusVal || 'Pending';
-        const cls =
-            s === 'Accept'
-                ? 'badge-success'
-                : s === 'Flag'
-                  ? 'badge-warning'
-                  : s === 'Reject'
-                    ? 'badge-danger'
-                    : 'badge-neutral';
-        return <span className={`badge ${cls}`}>{s}</span>;
-    };
-
-    const getEffectiveStatus = (p) => p.verdict || p.status || 'Pending';
+    const getOfficialStatus = (p) => p.status || 'Pending';
 
     const statusCounts = {
         all: proposals.length,
-        Accept: proposals.filter((p) => getEffectiveStatus(p) === 'Accept').length,
-        Flag: proposals.filter((p) => getEffectiveStatus(p) === 'Flag').length,
-        Reject: proposals.filter((p) => getEffectiveStatus(p) === 'Reject').length,
-        Pending: proposals.filter((p) => !['Accept', 'Flag', 'Reject'].includes(getEffectiveStatus(p))).length,
+        Validated: proposals.filter((p) => getOfficialStatus(p) === 'Validated').length,
+        Accept: proposals.filter((p) => getOfficialStatus(p) === 'Accept').length,
+        Hold: proposals.filter((p) => getOfficialStatus(p) === 'Hold').length,
+        Reject: proposals.filter((p) => getOfficialStatus(p) === 'Reject').length,
+        Pending: proposals.filter((p) => {
+            const st = getOfficialStatus(p);
+            return isAdmin ? st === 'Pending' : !['Accept', 'Hold', 'Reject'].includes(st);
+        }).length,
     };
+
+    const decidedCount = statusCounts.Accept + statusCounts.Hold + statusCounts.Reject;
+    const tabs = isAdmin ? ADMIN_TABS : PRINCIPAL_TABS;
 
     const normalizedSearch = searchQuery.trim().toLowerCase();
     const filteredProposals = proposals.filter((p) => {
-        const effStatus = getEffectiveStatus(p);
+        const effStatus = getOfficialStatus(p);
         const matchesTab =
             statusFilter === 'all'
                 ? true
                 : statusFilter === 'Pending'
-                  ? !['Accept', 'Flag', 'Reject'].includes(effStatus)
+                  ? isAdmin
+                      ? effStatus === 'Pending'
+                      : !['Accept', 'Hold', 'Reject'].includes(effStatus)
                   : effStatus === statusFilter;
 
         if (!matchesTab) return false;
@@ -492,22 +687,191 @@ const ProposalsList = () => {
 
     const totalAsk = proposals.reduce((sum, p) => sum + (Number(p.funding_requested) || 0), 0);
 
+    const renderPrincipalVerdictNotice = (p) => {
+        const eff = getOfficialStatus(p);
+        const violations = Array.isArray(p.rule_violations) ? p.rule_violations : [];
+
+        if (eff === 'Accept') {
+            return (
+                <div className="verdict-notice notice-success">
+                    <div className="verdict-notice-head">
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: 'var(--status-approved)', fontWeight: 700, fontSize: '0.88rem' }}>
+                            <CheckCircle2 size={17} />
+                            <span>Accepted by Administrator</span>
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }} className="tabular">
+                            {p.decided_at && (
+                                <span style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>
+                                    Decided {new Date(p.decided_at).toLocaleString()}
+                                </span>
+                            )}
+                        </div>
+                    </div>
+                    {p.admin_note && (
+                        <p style={{ margin: 0, fontSize: '0.84rem', color: 'var(--text-primary)', fontWeight: 600 }}>
+                            Admin Remark: {p.admin_note}
+                        </p>
+                    )}
+                    {p.ai_explanation && (
+                        <p style={{ margin: 0, fontSize: '0.83rem', color: 'var(--text-secondary)', lineHeight: 1.55 }}>
+                            {p.ai_explanation}
+                        </p>
+                    )}
+                </div>
+            );
+        }
+
+        if (eff === 'Hold') {
+            return (
+                <div className="verdict-notice notice-warning">
+                    <div className="verdict-notice-head">
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: 'var(--status-flagged)', fontWeight: 700, fontSize: '0.88rem' }}>
+                            <PauseCircle size={17} />
+                            <span>Proposal Placed on Hold by Administrator</span>
+                        </div>
+                        {p.decided_at && (
+                            <span className="tabular" style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>
+                                Updated {new Date(p.decided_at).toLocaleString()}
+                            </span>
+                        )}
+                    </div>
+                    <p style={{ margin: 0, fontSize: '0.84rem', color: 'var(--text-primary)', lineHeight: 1.55 }}>
+                        {p.admin_note
+                            ? `Admin Remark: ${p.admin_note}`
+                            : 'This proposal has been placed on Hold by the administrator for additional verification or budget review.'}
+                    </p>
+                    {p.ai_explanation && (
+                        <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--text-secondary)', lineHeight: 1.55 }}>
+                            {p.ai_explanation}
+                        </p>
+                    )}
+                </div>
+            );
+        }
+
+        if (eff === 'Reject') {
+            return (
+                <div className="verdict-notice notice-danger">
+                    <div className="verdict-notice-head">
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: 'var(--status-rejected)', fontWeight: 700, fontSize: '0.88rem' }}>
+                            <AlertTriangle size={17} />
+                            <span>Proposal Rejected by Administrator</span>
+                        </div>
+                        {p.decided_at && (
+                            <span className="tabular" style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>
+                                Decided {new Date(p.decided_at).toLocaleString()}
+                            </span>
+                        )}
+                    </div>
+                    {p.admin_note && (
+                        <p style={{ margin: 0, fontSize: '0.84rem', color: 'var(--text-primary)', fontWeight: 600 }}>
+                            Admin Remark: {p.admin_note}
+                        </p>
+                    )}
+                    {p.ai_explanation && (
+                        <p style={{ margin: 0, fontSize: '0.83rem', color: 'var(--text-secondary)', lineHeight: 1.55 }}>
+                            {p.ai_explanation}
+                        </p>
+                    )}
+                    {violations.length > 0 && (
+                        <div className="issue-chip-list" style={{ marginTop: '0.25rem' }}>
+                            {violations.slice(0, 4).map((v, i) => (
+                                <span key={`${v.code || i}-${i}`} className="issue-chip">
+                                    {v.code}: {v.message}
+                                </span>
+                            ))}
+                        </div>
+                    )}
+                </div>
+            );
+        }
+
+        if (eff === 'Validated') {
+            return (
+                <div className="verdict-notice notice-pending" style={{ borderColor: 'var(--accent-primary-border)', background: 'var(--accent-primary-soft)' }}>
+                    <div className="verdict-notice-head">
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: 'var(--accent-blue)', fontWeight: 700, fontSize: '0.86rem' }}>
+                            <BrainCircuit size={16} />
+                            <span>AI Audit Completed — Awaiting Administrator Decision</span>
+                        </div>
+                        <span className="badge badge-info">Under Admin Review</span>
+                    </div>
+                    <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+                        Automated validation has been completed. An administrator will finalize the status as Accept, Hold, or Reject. Click <strong>Refresh Status</strong> to check for the final decision.
+                    </p>
+                </div>
+            );
+        }
+
+        return (
+            <div className="verdict-notice notice-pending">
+                <div className="verdict-notice-head">
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: 'var(--text-secondary)', fontWeight: 700, fontSize: '0.86rem' }}>
+                        <Clock size={16} />
+                        <span>Pending Administrator Validation</span>
+                    </div>
+                    <span className="badge badge-neutral">Awaiting Review</span>
+                </div>
+                <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--text-muted)' }}>
+                    Your submission is queued for administrator AI audit and decision. Click <strong>Refresh Status</strong> above to check for updates.
+                </p>
+            </div>
+        );
+    };
+
     return (
         <div className="animate-fade-in">
             <PageHeader
-                eyebrow={userRole === 'admin' ? 'Underwriting Queue' : 'Submitted Requests'}
+                eyebrow={isAdmin ? 'Underwriting & Final Decision Queue' : 'Submitted Grant Requests'}
                 title="Proposals"
-                subtitle="Review, filter, and run AI compliance validation audits on infrastructural grant requests."
+                subtitle={
+                    isAdmin
+                        ? 'Run AI validation audits and assign final Accept, Hold, or Reject decisions.'
+                        : 'Track your submitted proposals and view administrator approval, hold, or rejection updates.'
+                }
+                actions={
+                    <>
+                        {lastChecked && (
+                            <span className="tabular" style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
+                                Checked {lastChecked.toLocaleTimeString()}
+                            </span>
+                        )}
+                        <button
+                            type="button"
+                            className="btn"
+                            onClick={() => fetchProposals(true)}
+                            disabled={refreshing || loading}
+                        >
+                            <RefreshCw size={15} className={refreshing ? 'animate-spin' : ''} />
+                            {refreshing ? 'Refreshing...' : 'Refresh Status'}
+                        </button>
+                        {!isAdmin && (
+                            <Link to="/new-proposal" className="btn btn-primary">
+                                <PlusCircle size={15} />
+                                New Proposal
+                            </Link>
+                        )}
+                    </>
+                }
             />
 
-            {deleteState.error && (
+            {!isAdmin && !loading && decidedCount > 0 && !dismissedPrincipalAlert && (
+                <StatusBanner
+                    type={statusCounts.Reject > 0 || statusCounts.Hold > 0 ? 'warning' : 'success'}
+                    title="Administrator Decision Updates"
+                    message={`${decidedCount} of your proposal(s) finalized: ${statusCounts.Accept} Accepted, ${statusCounts.Hold} On Hold, ${statusCounts.Reject} Rejected.`}
+                    onDismiss={() => setDismissedPrincipalAlert(true)}
+                />
+            )}
+
+            {isAdmin && deleteState.error && (
                 <StatusBanner
                     type="error"
                     message={deleteState.error}
                     onDismiss={() => setDeleteState((prev) => ({ ...prev, error: null }))}
                 />
             )}
-            {deleteState.success && (
+            {isAdmin && deleteState.success && (
                 <StatusBanner
                     type="success"
                     message={deleteState.success}
@@ -518,7 +882,7 @@ const ProposalsList = () => {
             {loading ? (
                 <>
                     <SkeletonKpiGrid count={4} />
-                    <SkeletonTable rows={6} cols={6} />
+                    {isAdmin ? <SkeletonTable rows={6} cols={6} /> : <SkeletonCards count={3} />}
                 </>
             ) : error ? (
                 <StatusBanner type="error" message={error} onDismiss={() => setError(null)} />
@@ -529,21 +893,21 @@ const ProposalsList = () => {
                             label="Total Proposals"
                             value={proposals.length.toLocaleString()}
                             icon={<ClipboardList size={16} />}
-                            meta="Active records"
+                            meta={isAdmin ? 'Active records' : 'Submitted by your school'}
                         />
                         <KpiCard
-                            label="Approved"
+                            label="Accepted"
                             value={statusCounts.Accept.toLocaleString()}
                             tone="success"
                             icon={<CheckCircle2 size={16} />}
-                            meta="Cleared AI underwriting"
+                            meta="Final admin approval"
                         />
                         <KpiCard
-                            label="Flagged / Rejected"
-                            value={(statusCounts.Flag + statusCounts.Reject).toLocaleString()}
+                            label="On Hold / Rejected"
+                            value={(statusCounts.Hold + statusCounts.Reject).toLocaleString()}
                             tone="warning"
                             icon={<AlertTriangle size={16} />}
-                            meta={`${statusCounts.Flag} Flag • ${statusCounts.Reject} Reject`}
+                            meta={`${statusCounts.Hold} Hold • ${statusCounts.Reject} Reject`}
                         />
                         <KpiCard
                             label="Cumulative Ask"
@@ -566,8 +930,8 @@ const ProposalsList = () => {
                             />
                         </div>
 
-                        <div className="segmented-tabs" role="tablist" aria-label="Filter proposals by verdict">
-                            {STATUS_TABS.map((tab) => (
+                        <div className="segmented-tabs" role="tablist" aria-label="Filter proposals by status">
+                            {tabs.map((tab) => (
                                 <button
                                     key={tab}
                                     type="button"
@@ -589,11 +953,13 @@ const ProposalsList = () => {
                             title={proposals.length === 0 ? 'No Proposals Found' : 'No Matching Proposals'}
                             description={
                                 proposals.length === 0
-                                    ? 'New submissions will appear here once processed by the governance portal.'
-                                    : 'Adjust your search query or verdict filter to inspect other proposals.'
+                                    ? isAdmin
+                                        ? 'Submitted school proposals will appear here for underwriting.'
+                                        : 'Submit your first infrastructure proposal to start validation review.'
+                                    : 'Adjust your search query or status filter to inspect other proposals.'
                             }
                             action={
-                                proposals.length > 0 && (
+                                proposals.length > 0 ? (
                                     <button
                                         type="button"
                                         className="btn"
@@ -604,10 +970,14 @@ const ProposalsList = () => {
                                     >
                                         Clear Filters
                                     </button>
-                                )
+                                ) : !isAdmin ? (
+                                    <Link to="/new-proposal" className="btn btn-primary">
+                                        <PlusCircle size={15} /> Submit First Proposal
+                                    </Link>
+                                ) : null
                             }
                         />
-                    ) : (
+                    ) : isAdmin ? (
                         <div className="data-table-wrap">
                             <table>
                                 <thead>
@@ -616,6 +986,7 @@ const ProposalsList = () => {
                                         <th>Institution</th>
                                         <th>Category</th>
                                         <th>Status</th>
+                                        <th>AI Rec</th>
                                         <th>Fiscal Ask</th>
                                         <th>AI Risk</th>
                                         <th>Action</th>
@@ -630,6 +1001,14 @@ const ProposalsList = () => {
                                                 : (score ?? 0) >= 35
                                                   ? 'var(--status-flagged)'
                                                   : 'var(--accent-primary)';
+                                        const aiCls =
+                                            p.verdict === 'Accept'
+                                                ? 'badge-success'
+                                                : p.verdict === 'Flag'
+                                                  ? 'badge-warning'
+                                                  : p.verdict === 'Reject'
+                                                    ? 'badge-danger'
+                                                    : 'badge-neutral';
                                         return (
                                             <tr key={p.proposal_id}>
                                                 <td className="tabular" style={{ fontWeight: 700, color: 'var(--text-muted)' }}>
@@ -644,12 +1023,15 @@ const ProposalsList = () => {
                                                 <td>
                                                     <span className="badge badge-neutral">{p.intervention_type}</span>
                                                 </td>
-                                                <td>{renderStatusBadge(p.verdict || p.status)}</td>
+                                                <td>{renderStatusBadge(p.status)}</td>
+                                                <td>
+                                                    <span className={`badge ${aiCls}`}>{p.verdict || '—'}</span>
+                                                </td>
                                                 <td className="tabular" style={{ fontWeight: 700, color: 'var(--text-primary)' }}>
                                                     ₹{p.funding_requested?.toLocaleString() ?? '0'}
                                                 </td>
                                                 <td>
-                                                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', minWidth: '110px' }}>
+                                                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', minWidth: '100px' }}>
                                                         <div className="progress-track" style={{ flex: 1 }}>
                                                             <div
                                                                 className="progress-fill"
@@ -671,7 +1053,7 @@ const ProposalsList = () => {
                                                             className="btn btn-primary btn-sm"
                                                             onClick={() => handleValidate(p.proposal_id)}
                                                         >
-                                                            <BrainCircuit size={14} /> Validate
+                                                            <BrainCircuit size={14} /> {p.verdict ? 'Review & Decide' : 'Validate'}
                                                         </button>
                                                         <button
                                                             type="button"
@@ -690,24 +1072,85 @@ const ProposalsList = () => {
                                 </tbody>
                             </table>
                         </div>
+                    ) : (
+                        <div style={{ display: 'grid', gap: '1rem' }}>
+                            {filteredProposals.map((p) => {
+                                const score = typeof p.risk_score === 'number' ? p.risk_score : null;
+                                return (
+                                    <article key={p.proposal_id} className="proposal-status-card">
+                                        <div className="proposal-card-header">
+                                            <div>
+                                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+                                                    <span className="tabular" style={{ fontWeight: 800, color: 'var(--accent-blue)', fontSize: '0.92rem' }}>
+                                                        Proposal #{p.proposal_id}
+                                                    </span>
+                                                    <span className="badge badge-neutral">{p.intervention_type}</span>
+                                                    {renderStatusBadge(p.status)}
+                                                </div>
+                                                <h3 style={{ margin: '0.35rem 0 0', fontSize: '1.08rem', fontWeight: 800 }}>
+                                                    {p.school_name}
+                                                </h3>
+                                            </div>
+                                            <div className="tabular" style={{ textAlign: 'right' }}>
+                                                <div style={{ fontSize: '0.7rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
+                                                    Funding Requested
+                                                </div>
+                                                <div style={{ fontSize: '1.2rem', fontWeight: 800, color: 'var(--text-primary)' }}>
+                                                    ₹{p.funding_requested?.toLocaleString() ?? '0'}
+                                                </div>
+                                            </div>
+                                        </div>
+
+                                        <div className="proposal-meta-grid tabular">
+                                            <div>
+                                                <div className="kpi-label">UDISE Code</div>
+                                                <div style={{ fontWeight: 700, marginTop: '2px' }}>{p.school_pseudocode}</div>
+                                            </div>
+                                            <div>
+                                                <div className="kpi-label">Submitted Date</div>
+                                                <div style={{ fontWeight: 600, marginTop: '2px' }}>
+                                                    {p.submitted_at ? new Date(p.submitted_at).toLocaleDateString() : 'N/A'}
+                                                </div>
+                                            </div>
+                                            <div>
+                                                <div className="kpi-label">AI Risk Score</div>
+                                                <div style={{ fontWeight: 700, marginTop: '2px' }}>
+                                                    {score !== null ? `${score.toFixed(1)} (${p.risk_level || 'Assessed'})` : 'Pending'}
+                                                </div>
+                                            </div>
+                                            <div>
+                                                <div className="kpi-label">Confidence</div>
+                                                <div style={{ fontWeight: 700, marginTop: '2px' }}>
+                                                    {typeof p.confidence === 'number' ? `${(p.confidence * 100).toFixed(1)}%` : 'Pending'}
+                                                </div>
+                                            </div>
+                                        </div>
+
+                                        {renderPrincipalVerdictNotice(p)}
+                                    </article>
+                                );
+                            })}
+                        </div>
                     )}
                 </>
             )}
 
-            <ConfirmDialog
-                open={Boolean(deleteTarget)}
-                title={`Delete Proposal #${deleteTarget?.proposal_id ?? ''}?`}
-                description={
-                    deleteTarget
-                        ? `This permanently removes proposal #${deleteTarget.proposal_id} for ${deleteTarget.school_name} (${deleteTarget.school_pseudocode}) and its stored validation audit. This action cannot be undone.`
-                        : ''
-                }
-                confirmLabel="Delete Proposal"
-                tone="danger"
-                loading={Boolean(deleteTarget && deleteState.id === deleteTarget.proposal_id)}
-                onConfirm={confirmDelete}
-                onCancel={() => setDeleteTarget(null)}
-            />
+            {isAdmin && (
+                <ConfirmDialog
+                    open={Boolean(deleteTarget)}
+                    title={`Delete Proposal #${deleteTarget?.proposal_id ?? ''}?`}
+                    description={
+                        deleteTarget
+                            ? `This permanently removes proposal #${deleteTarget.proposal_id} for ${deleteTarget.school_name} (${deleteTarget.school_pseudocode}) and its stored validation audit. This action cannot be undone.`
+                            : ''
+                    }
+                    confirmLabel="Delete Proposal"
+                    tone="danger"
+                    loading={Boolean(deleteTarget && deleteState.id === deleteTarget.proposal_id)}
+                    onConfirm={confirmDelete}
+                    onCancel={() => setDeleteTarget(null)}
+                />
+            )}
         </div>
     );
 };

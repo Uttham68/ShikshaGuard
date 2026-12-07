@@ -27,9 +27,10 @@ from app.api.auth.auth import (
 )
 from app.api.limiter import limiter
 from app.database.db import get_db
-from app.database.models import School, User
+from app.database.models import Proposal, School, User
 from app.services.risk_service import compute_risk_score
 from app.utils.norms import compute_infra_gap, resolve_school_level, safe_float
+from config import PTR_THRESHOLDS
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/auth", tags=["Authentication"])
@@ -268,15 +269,134 @@ def get_profile(
             School.pseudocode == current_user.school_pseudocode
         ).first()
         if school:
+            latest_prop = (
+                db.query(Proposal.school_name)
+                .filter(Proposal.school_pseudocode == school.pseudocode)
+                .order_by(Proposal.submitted_at.desc())
+                .first()
+            )
+            school_name = (
+                latest_prop.school_name
+                if (latest_prop and latest_prop.school_name)
+                else f"School {school.pseudocode}"
+            )
+            total_students = safe_float(school.total_students, 0.0)
+            classrooms_total = max(safe_float(school.classrooms_total, 0.0), 1.0)
+            students_per_classroom = round(total_students / classrooms_total, 1)
+            level_key, _ = resolve_school_level(school.school_level, total_students)
+            ptr_threshold = PTR_THRESHOLDS.get(level_key, 35)
+            ptr_val = safe_float(school.ptr, 0.0)
+
+            risk_items = []
+            if ptr_val > ptr_threshold:
+                risk_items.append({
+                    "code": "PTR_BREACH",
+                    "severity": "critical" if ptr_val > ptr_threshold * 1.5 else "warning",
+                    "title": f"Pupil-Teacher Ratio ({ptr_val:.1f}:1) exceeds norm ({ptr_threshold}:1)",
+                    "detail": (
+                        f"Current staffing ({int(safe_float(school.total_tch, 0))} teachers for "
+                        f"{int(total_students)} students) breaches the Samagra Shiksha norm for {level_key} schools."
+                    ),
+                    "recommended_intervention": "Staffing / Teacher Allocation",
+                })
+            if students_per_classroom > 40:
+                risk_items.append({
+                    "code": "CLASSROOM_OVERCROWDING",
+                    "severity": "critical" if students_per_classroom > 55 else "warning",
+                    "title": f"Classroom crowding ({students_per_classroom:.1f} students/room > 40)",
+                    "detail": (
+                        f"Only {int(safe_float(school.classrooms_total, 0))} total classrooms are available for "
+                        f"{int(total_students)} enrolled students."
+                    ),
+                    "recommended_intervention": "New_Classrooms",
+                })
+            if int(safe_float(school.has_girls_toilet, 0)) == 0:
+                risk_items.append({
+                    "code": "MISSING_GIRLS_TOILET",
+                    "severity": "critical",
+                    "title": "Girls Toilet Facility Missing (RTE Act Mandate)",
+                    "detail": "Separate functional girls sanitation is a mandatory RTE compliance requirement.",
+                    "recommended_intervention": "Sanitation",
+                })
+            if int(safe_float(school.has_boys_toilet, 0)) == 0:
+                risk_items.append({
+                    "code": "MISSING_BOYS_TOILET",
+                    "severity": "warning",
+                    "title": "Boys Toilet Facility Missing",
+                    "detail": "Separate functional boys toilet block is missing in UDISE+ baseline.",
+                    "recommended_intervention": "Sanitation",
+                })
+            if int(safe_float(school.has_handwash, 0)) == 0:
+                risk_items.append({
+                    "code": "MISSING_HANDWASH",
+                    "severity": "warning",
+                    "title": "Handwash Stations Not Available",
+                    "detail": "Dedicated handwashing points near sanitation blocks are absent.",
+                    "recommended_intervention": "Sanitation",
+                })
+            if int(safe_float(school.has_electricity, 0)) == 0:
+                risk_items.append({
+                    "code": "MISSING_ELECTRICITY",
+                    "severity": "critical",
+                    "title": "No Grid Electricity Connection",
+                    "detail": "School lacks functional electricity required for lighting, ventilation, and ICT labs.",
+                    "recommended_intervention": "Repairs",
+                })
+            if int(safe_float(school.has_ramp, 0)) == 0:
+                risk_items.append({
+                    "code": "MISSING_RAMP",
+                    "severity": "warning",
+                    "title": "Barrier-Free Ramp Access Missing",
+                    "detail": "Accessible ramp infrastructure for CwSN (Children with Special Needs) is absent.",
+                    "recommended_intervention": "Repairs",
+                })
+            if int(safe_float(school.has_boundary_wall, 0)) == 0:
+                risk_items.append({
+                    "code": "MISSING_BOUNDARY_WALL",
+                    "severity": "warning",
+                    "title": "Campus Boundary Wall Missing",
+                    "detail": "Perimeter fencing/boundary wall is unverified or absent.",
+                    "recommended_intervention": "Repairs",
+                })
+            if int(safe_float(school.has_internet, 0)) == 0:
+                risk_items.append({
+                    "code": "MISSING_INTERNET",
+                    "severity": "warning",
+                    "title": "Broadband / Internet Connectivity Missing",
+                    "detail": "Digital connectivity required for smart classrooms and UDISE+ sync is absent.",
+                    "recommended_intervention": "Digital",
+                })
+
             result["school"] = {
-                "pseudocode":         school.pseudocode,
-                "school_level":       school.school_level,
-                "total_students":     school.total_students,
-                "total_tch":          school.total_tch,
-                "ptr":                school.ptr,
-                "risk_score":         school.risk_score,
-                "risk_level":         school.risk_level,
-                "infrastructure_gap": school.infrastructure_gap,
+                "pseudocode":             school.pseudocode,
+                "school_name":            school_name,
+                "school_level":           school.school_level,
+                "total_students":         school.total_students,
+                "total_boys":             school.total_boys,
+                "total_girls":            school.total_girls,
+                "total_tch":              school.total_tch,
+                "regular":                school.regular,
+                "contract":               school.contract,
+                "classrooms_total":       school.classrooms_total,
+                "classrooms_pucca":       school.classrooms_pucca,
+                "classrooms_good":        school.classrooms_good,
+                "students_per_classroom": students_per_classroom,
+                "ptr":                    school.ptr,
+                "ptr_threshold":          ptr_threshold,
+                "risk_score":             school.risk_score,
+                "risk_level":             school.risk_level,
+                "infrastructure_gap":     school.infrastructure_gap,
+                "has_girls_toilet":       school.has_girls_toilet,
+                "has_boys_toilet":        school.has_boys_toilet,
+                "has_handwash":           school.has_handwash,
+                "has_ramp":               school.has_ramp,
+                "has_electricity":        school.has_electricity,
+                "has_internet":           school.has_internet,
+                "has_library":            school.has_library,
+                "has_playground":         school.has_playground,
+                "has_boundary_wall":      school.has_boundary_wall,
+                "has_comp_lab":           school.has_comp_lab,
+                "risk_items":             risk_items,
             }
 
     return result

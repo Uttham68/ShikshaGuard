@@ -54,6 +54,14 @@ def init_db() -> None:
                 conn.execute(
                     text("ALTER TABLE proposals ADD COLUMN previous_grant_utilized BOOLEAN")
                 )
+            if "admin_note" not in cols:
+                conn.execute(
+                    text("ALTER TABLE proposals ADD COLUMN admin_note TEXT")
+                )
+            if "decided_at" not in cols:
+                conn.execute(
+                    text("ALTER TABLE proposals ADD COLUMN decided_at DATETIME")
+                )
 
             # Deduplicate historical validation_results rows, keeping only the latest per proposal_id
             conn.execute(

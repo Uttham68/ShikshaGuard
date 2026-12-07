@@ -9,6 +9,7 @@ import {
     BookOpen,
     Activity,
     Crosshair,
+    Users,
 } from 'lucide-react';
 import api from '../api';
 import { PageHeader, StatusBanner, EmptyState, SkeletonPanel } from '../components/UiPrimitives';
@@ -30,39 +31,16 @@ const FACTOR_MAX = {
     structural_urgency: 25,
 };
 
-const MetricRow = ({ title, value, icon, isBoolean = false }) => (
-    <div
-        style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            padding: '0.82rem 1rem',
-            borderBottom: '1px solid var(--border-subtle)',
-        }}
-    >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem' }}>
-            <div className="kpi-icon-box" style={{ width: '30px', height: '30px' }}>
-                {icon}
-            </div>
-            <span style={{ fontSize: '0.86rem', fontWeight: 600, color: 'var(--text-secondary)' }}>{title}</span>
-        </div>
-        <div className="tabular">
-            {isBoolean ? (
-                Number(value) === 1 ? (
-                    <span className="badge badge-success">
-                        <CheckCircle size={12} /> Compliant
-                    </span>
-                ) : (
-                    <span className="badge badge-danger">
-                        <AlertTriangle size={12} /> Missing
-                    </span>
-                )
-            ) : (
-                <span style={{ fontWeight: 800, fontSize: '0.96rem', color: 'var(--text-primary)' }}>{value ?? '-'}</span>
-            )}
-        </div>
-    </div>
-);
+function formatMetricValue(key, val) {
+    if (val === null || val === undefined || val === '') return '—';
+    if (typeof val === 'boolean') return val ? 'Yes' : 'No';
+    if (key === 'eligible_grant_norm') return `₹${Number(val).toLocaleString()}`;
+    if (key === 'funding_ratio') return `${Number(val).toFixed(2)}×`;
+    if (typeof val === 'number') {
+        return Number.isInteger(val) ? val.toLocaleString() : val.toFixed(1);
+    }
+    return String(val);
+}
 
 const SchoolProfile = () => {
     const [query, setQuery] = useState('');
@@ -130,16 +108,29 @@ const SchoolProfile = () => {
     };
 
     const detectedFlags = getDetectedFlags(riskData?.key_metrics);
+    const riskScore = Number(riskData?.risk_score ?? 0);
+    const urgencyScore = Number(riskData?.urgency_score ?? 0);
+
+    const facilities = schoolData
+        ? [
+              { label: 'Girls Toilet', val: schoolData.has_girls_toilet, icon: <ShieldAlert size={14} /> },
+              { label: 'Boys Toilet', val: schoolData.has_boys_toilet, icon: <ShieldAlert size={14} /> },
+              { label: 'Handwash Stations', val: schoolData.has_handwash, icon: <Zap size={14} /> },
+              { label: 'Barrier-Free Ramp', val: schoolData.has_ramp, icon: <Crosshair size={14} /> },
+              { label: 'Grid Electricity', val: schoolData.has_electricity, icon: <Zap size={14} /> },
+              { label: 'Boundary Wall', val: schoolData.has_boundary_wall, icon: <Building size={14} /> },
+          ]
+        : [];
 
     return (
         <div className="animate-fade-in">
             <PageHeader
                 eyebrow="Risk Diagnostics"
                 title="Risk Profiler"
-                subtitle="Comprehensive UDISE+ structural baseline and automated vulnerability breakdown."
+                subtitle="Structured UDISE+ structural baseline, facility compliance, and automated vulnerability teardown."
             />
 
-            <div className="section-card" style={{ marginBottom: '1.75rem' }}>
+            <div className="section-card" style={{ marginBottom: '1.5rem', padding: '1.15rem 1.35rem' }}>
                 <form onSubmit={handleSearch} className="filter-bar" style={{ marginBottom: 0 }}>
                     <div className="search-input-wrap">
                         <Search className="search-input-icon" size={17} />
@@ -160,15 +151,18 @@ const SchoolProfile = () => {
             {error && <StatusBanner type="error" message={error} onDismiss={() => setError(null)} />}
 
             {loading ? (
-                <div className="split-grid">
-                    <SkeletonPanel height={360} />
-                    <SkeletonPanel height={360} />
+                <div style={{ display: 'grid', gap: '1.5rem' }}>
+                    <SkeletonPanel height={110} />
+                    <div className="split-grid">
+                        <SkeletonPanel height={320} />
+                        <SkeletonPanel height={320} />
+                    </div>
                 </div>
             ) : !schoolData || !riskData ? (
                 <EmptyState
                     icon={<ShieldAlert size={24} />}
                     title="Select a School to Audit"
-                    description="Lookup any UDISE code to analyze RTE compliance facilities, risk vector weights, and threshold breaches."
+                    description="Lookup any UDISE code to analyze RTE compliance facilities, weighted risk vectors, and threshold breaches."
                     action={
                         <button
                             type="button"
@@ -183,145 +177,194 @@ const SchoolProfile = () => {
                     }
                 />
             ) : (
-                <div className="animate-fade-in split-grid">
-                    {/* Left Col: UDISE Structural Baseline */}
-                    <div className="glass-panel" style={{ overflow: 'hidden' }}>
-                        <div style={{ padding: '1.35rem 1.5rem', borderBottom: '1px solid var(--border-subtle)', background: 'var(--bg-elevated)' }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                                <div className="kpi-icon-box">
-                                    <Building size={18} />
-                                </div>
-                                <div>
-                                    <h2 style={{ fontSize: '1.15rem', margin: 0, fontWeight: 800 }}>
+                <div className="animate-fade-in">
+                    {/* Hero Summary Strip */}
+                    <section className="profile-hero">
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '1rem', minWidth: 0 }}>
+                            <div className="kpi-icon-box" style={{ width: '48px', height: '48px' }}>
+                                <Building size={22} />
+                            </div>
+                            <div style={{ minWidth: 0 }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+                                    <h2 style={{ fontSize: '1.35rem', margin: 0, fontWeight: 800 }}>
                                         {schoolData.school_name || `School ${schoolData.pseudocode}`}
                                     </h2>
-                                    <div className="tabular" style={{ color: 'var(--text-muted)', fontSize: '0.8rem', marginTop: '2px' }}>
-                                        UDISE {schoolData.pseudocode} • {schoolData.school_level || 'primary'}
-                                    </div>
+                                    <span className={`badge ${riskScore >= 70 ? 'badge-danger' : riskScore >= 35 ? 'badge-warning' : 'badge-success'}`}>
+                                        {riskScore >= 70 ? 'High Risk' : riskScore >= 35 ? 'Moderate Risk' : 'Low Risk'}
+                                    </span>
+                                </div>
+                                <div className="tabular" style={{ color: 'var(--text-muted)', fontSize: '0.84rem', marginTop: '3px' }}>
+                                    UDISE {schoolData.pseudocode} • <span style={{ textTransform: 'capitalize' }}>{schoolData.school_level || 'primary'}</span> Level
                                 </div>
                             </div>
                         </div>
 
-                        <div>
-                            <MetricRow title="Total Students" value={schoolData.total_students ?? 0} icon={<BookOpen size={15} />} />
-                            <MetricRow title="Available Staff" value={schoolData.total_tch ?? 0} icon={<BookOpen size={15} />} />
-                            <MetricRow title="Student-Teacher Ratio" value={typeof schoolData.ptr === 'number' ? schoolData.ptr.toFixed(1) : '-'} icon={<Activity size={15} />} />
-                            <MetricRow title="Classrooms Active" value={schoolData.classrooms_total ?? 0} icon={<Building size={15} />} />
-                            <MetricRow title="Girls Toilet Facilities" value={schoolData.has_girls_toilet} icon={<ShieldAlert size={15} />} isBoolean />
-                            <MetricRow title="Boys Toilet Facilities" value={schoolData.has_boys_toilet} icon={<ShieldAlert size={15} />} isBoolean />
-                            <MetricRow title="Handwash Available" value={schoolData.has_handwash} icon={<Zap size={15} />} isBoolean />
-                            <MetricRow title="Ramp Access" value={schoolData.has_ramp} icon={<Crosshair size={15} />} isBoolean />
-                            <MetricRow title="Electricity Grid Connected" value={schoolData.has_electricity} icon={<Zap size={15} />} isBoolean />
+                        <div className="profile-hero-scores tabular">
+                            <div
+                                className="profile-score-box"
+                                style={{ borderColor: riskScore >= 70 ? 'var(--status-rejected-border)' : undefined }}
+                            >
+                                <div className="kpi-label" style={{ marginBottom: '0.3rem' }}>Aggregate Risk</div>
+                                <div
+                                    className="kpi-value"
+                                    style={{
+                                        fontSize: '2rem',
+                                        color: riskScore >= 70 ? 'var(--status-rejected)' : riskScore >= 35 ? 'var(--status-flagged)' : 'var(--status-approved)',
+                                    }}
+                                >
+                                    {riskScore.toFixed(1)}
+                                </div>
+                            </div>
+                            <div className="profile-score-box">
+                                <div className="kpi-label" style={{ marginBottom: '0.3rem' }}>Urgency Index</div>
+                                <div className="kpi-value" style={{ fontSize: '2rem', color: 'var(--accent-purple)' }}>
+                                    {urgencyScore.toFixed(1)}
+                                </div>
+                            </div>
                         </div>
-                    </div>
+                    </section>
 
-                    {/* Right Col: Risk Engine Details */}
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
+                    <div className="split-grid">
+                        {/* Left Column: Capacity + Compliance Checklist */}
                         <div className="section-card">
                             <div className="section-header">
                                 <div className="section-header-title">
-                                    <ShieldAlert size={18} color="var(--status-flagged)" />
-                                    <h3>Vulnerability Scoring Engine</h3>
+                                    <BookOpen size={18} color="var(--accent-blue)" />
+                                    <h3>UDISE+ Structural Baseline</h3>
                                 </div>
-                                <span className={`badge ${(riskData.risk_score ?? 0) >= 70 ? 'badge-danger' : (riskData.risk_score ?? 0) >= 35 ? 'badge-warning' : 'badge-success'}`}>
-                                    {(riskData.risk_score ?? 0) >= 70 ? 'High Risk' : (riskData.risk_score ?? 0) >= 35 ? 'Moderate Risk' : 'Low Risk'}
-                                </span>
                             </div>
 
-                            <div className="kpi-grid kpi-grid-2" style={{ marginBottom: '1.5rem' }}>
-                                <div
-                                    className="glass-card"
-                                    style={{
-                                        textAlign: 'center',
-                                        borderColor: (riskData.risk_score ?? 0) >= 70 ? 'var(--status-rejected-border)' : 'var(--border-subtle)',
-                                    }}
-                                >
-                                    <div className="kpi-label" style={{ marginBottom: '0.45rem' }}>Aggregate Risk Score</div>
-                                    <div
-                                        className="kpi-value tabular"
-                                        style={{
-                                            fontSize: '2.5rem',
-                                            color: (riskData.risk_score ?? 0) >= 70 ? 'var(--status-rejected)' : 'var(--text-primary)',
-                                        }}
-                                    >
-                                        {Number(riskData.risk_score ?? 0).toFixed(1)}
+                            <div className="stat-mini-grid" style={{ marginBottom: '1.35rem' }}>
+                                <div className="glass-card" style={{ padding: '0.9rem 1rem' }}>
+                                    <div className="kpi-label">Total Students</div>
+                                    <div className="kpi-value tabular" style={{ fontSize: '1.35rem', marginTop: '4px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                        <Users size={15} color="var(--accent-blue)" /> {(schoolData.total_students ?? 0).toLocaleString()}
                                     </div>
                                 </div>
-
-                                <div className="glass-card" style={{ textAlign: 'center' }}>
-                                    <div className="kpi-label" style={{ marginBottom: '0.45rem' }}>Urgency Index</div>
-                                    <div className="kpi-value tabular" style={{ fontSize: '2.5rem', color: 'var(--accent-purple)' }}>
-                                        {Number(riskData.urgency_score ?? 0).toFixed(1)}
+                                <div className="glass-card" style={{ padding: '0.9rem 1rem' }}>
+                                    <div className="kpi-label">Available Staff</div>
+                                    <div className="kpi-value tabular" style={{ fontSize: '1.35rem', marginTop: '4px' }}>
+                                        {schoolData.total_tch ?? 0}
+                                    </div>
+                                </div>
+                                <div className="glass-card" style={{ padding: '0.9rem 1rem' }}>
+                                    <div className="kpi-label">Pupil-Teacher Ratio</div>
+                                    <div className="kpi-value tabular" style={{ fontSize: '1.35rem', marginTop: '4px' }}>
+                                        {typeof schoolData.ptr === 'number' ? `${schoolData.ptr.toFixed(1)}:1` : '—'}
+                                    </div>
+                                </div>
+                                <div className="glass-card" style={{ padding: '0.9rem 1rem' }}>
+                                    <div className="kpi-label">Active Classrooms</div>
+                                    <div className="kpi-value tabular" style={{ fontSize: '1.35rem', marginTop: '4px' }}>
+                                        {schoolData.classrooms_total ?? 0}
                                     </div>
                                 </div>
                             </div>
 
-                            <div style={{ marginBottom: '0.75rem', fontSize: '0.8rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--text-muted)' }}>
-                                Risk Breakdown Vectors
-                            </div>
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
-                                {Object.entries(riskData.breakdown || {}).map(([factor, rawScore]) => {
-                                    const score = Number(rawScore ?? 0);
-                                    const maxWeight = FACTOR_MAX[factor] || 25;
-                                    const widthPct = Math.min(100, Math.max(0, (score / maxWeight) * 100));
+                            <div className="kpi-label" style={{ marginBottom: '0.6rem' }}>Facility Compliance Matrix</div>
+                            <div style={{ display: 'grid', gap: '0.55rem' }}>
+                                {facilities.map((fac) => {
+                                    const ok = Number(fac.val) === 1;
                                     return (
-                                        <div key={factor}>
-                                            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.76rem', marginBottom: '0.3rem' }}>
-                                                <span style={{ color: 'var(--text-secondary)', fontWeight: 600 }}>
-                                                    {factor.replace(/_/g, ' ').toUpperCase()}
-                                                </span>
-                                                <span className="tabular" style={{ fontWeight: 700, color: 'var(--text-primary)' }}>
-                                                    {score.toFixed(1)} / {maxWeight}
-                                                </span>
-                                            </div>
-                                            <div className="progress-track">
-                                                <div
-                                                    className="progress-fill"
-                                                    style={{
-                                                        width: `${widthPct}%`,
-                                                        background: widthPct >= 60 ? 'var(--status-rejected)' : 'var(--accent-primary)',
-                                                    }}
-                                                />
-                                            </div>
+                                        <div className="facility-pill" key={fac.label}>
+                                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                                                {fac.icon}
+                                                {fac.label}
+                                            </span>
+                                            <span className={`badge ${ok ? 'badge-success' : 'badge-danger'}`}>
+                                                {ok ? <><CheckCircle size={11} /> Compliant</> : <><AlertTriangle size={11} /> Missing</>}
+                                            </span>
                                         </div>
                                     );
                                 })}
                             </div>
                         </div>
 
-                        <div className="section-card">
-                            <div className="section-header">
-                                <div className="section-header-title">
-                                    <Activity size={18} color="var(--status-approved)" />
-                                    <h3>Threshold Checks &amp; Baseline Metrics</h3>
+                        {/* Right Column: Risk Vectors, Threshold Flags & Formatted Baseline Metrics Table */}
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
+                            <div className="section-card">
+                                <div className="section-header">
+                                    <div className="section-header-title">
+                                        <ShieldAlert size={18} color="var(--status-flagged)" />
+                                        <h3>Risk Breakdown Vectors</h3>
+                                    </div>
+                                </div>
+
+                                <div style={{ display: 'grid', gap: '0.85rem', marginBottom: '1.35rem' }}>
+                                    {Object.entries(riskData.breakdown || {}).map(([factor, rawScore]) => {
+                                        const score = Number(rawScore ?? 0);
+                                        const maxWeight = FACTOR_MAX[factor] || 25;
+                                        const widthPct = Math.min(100, Math.max(0, (score / maxWeight) * 100));
+                                        return (
+                                            <div className="vector-row" key={factor}>
+                                                <span style={{ fontSize: '0.78rem', fontWeight: 700, color: 'var(--text-secondary)', textTransform: 'uppercase' }}>
+                                                    {factor.replace(/_/g, ' ')}
+                                                </span>
+                                                <div className="progress-track">
+                                                    <div
+                                                        className="progress-fill"
+                                                        style={{
+                                                            width: `${widthPct}%`,
+                                                            background: widthPct >= 60 ? 'var(--status-rejected)' : 'var(--accent-primary)',
+                                                        }}
+                                                    />
+                                                </div>
+                                                <span className="tabular" style={{ fontSize: '0.8rem', fontWeight: 800, textAlign: 'right', minWidth: '64px' }}>
+                                                    {score.toFixed(1)} / {maxWeight}
+                                                </span>
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+
+                                <div className="kpi-label" style={{ marginBottom: '0.6rem' }}>Threshold Breach Checks</div>
+                                <div style={{ display: 'grid', gap: '0.55rem' }}>
+                                    {detectedFlags.length > 0 ? (
+                                        detectedFlags.map((flag) => (
+                                            <div key={flag} className="rule-check-item severity-critical" style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+                                                <AlertTriangle size={15} color="var(--status-rejected)" style={{ flexShrink: 0 }} />
+                                                <span style={{ color: 'var(--text-primary)', fontWeight: 600 }}>{flag}</span>
+                                            </div>
+                                        ))
+                                    ) : (
+                                        <div className="rule-check-item severity-supporting" style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', color: 'var(--status-approved)', fontWeight: 600 }}>
+                                            <CheckCircle size={15} style={{ flexShrink: 0 }} />
+                                            <span>No critical localized threshold breaches detected.</span>
+                                        </div>
+                                    )}
                                 </div>
                             </div>
 
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem', marginBottom: '1.25rem' }}>
-                                {detectedFlags.length > 0 ? (
-                                    detectedFlags.map((flag) => (
-                                        <div key={flag} className="rule-check-item severity-critical" style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
-                                            <AlertTriangle size={16} color="var(--status-rejected)" style={{ flexShrink: 0 }} />
-                                            <span style={{ color: 'var(--text-primary)', fontWeight: 600 }}>{flag}</span>
-                                        </div>
-                                    ))
-                                ) : (
-                                    <div className="rule-check-item severity-supporting" style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', color: 'var(--status-approved)', fontWeight: 600 }}>
-                                        <CheckCircle size={16} style={{ flexShrink: 0 }} />
-                                        <span>No critical localized threshold breaches detected for this UDISE base.</span>
+                            <div className="section-card">
+                                <div className="section-header">
+                                    <div className="section-header-title">
+                                        <Activity size={18} color="var(--status-approved)" />
+                                        <h3>Computed Baseline Metrics</h3>
                                     </div>
-                                )}
-                            </div>
+                                </div>
 
-                            <div className="kpi-grid kpi-grid-2" style={{ marginBottom: 0 }}>
-                                {Object.entries(riskData.key_metrics || {}).map(([metric, val]) => (
-                                    <div key={metric} className="glass-card" style={{ padding: '0.8rem 1rem' }}>
-                                        <div className="kpi-label" style={{ fontSize: '0.66rem' }}>{metric.replace(/_/g, ' ')}</div>
-                                        <div className="tabular" style={{ fontSize: '0.96rem', fontWeight: 800, marginTop: '0.25rem', color: 'var(--text-primary)' }}>
-                                            {metric === 'eligible_grant_norm' ? `₹${Number(val ?? 0).toLocaleString()}` : String(val ?? '-')}
-                                        </div>
-                                    </div>
-                                ))}
+                                <div className="data-table-wrap" style={{ boxShadow: 'none' }}>
+                                    <table>
+                                        <thead>
+                                            <tr>
+                                                <th>Metric</th>
+                                                <th style={{ textAlign: 'right' }}>Computed Value</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            {Object.entries(riskData.key_metrics || {}).map(([metric, val]) => (
+                                                <tr key={metric}>
+                                                    <td style={{ textTransform: 'capitalize', fontWeight: 600, color: 'var(--text-secondary)' }}>
+                                                        {metric.replace(/_/g, ' ')}
+                                                    </td>
+                                                    <td className="tabular" style={{ textAlign: 'right', fontWeight: 700, color: 'var(--text-primary)' }}>
+                                                        {formatMetricValue(metric, val)}
+                                                    </td>
+                                                </tr>
+                                            ))}
+                                        </tbody>
+                                    </table>
+                                </div>
                             </div>
                         </div>
                     </div>

@@ -35,8 +35,6 @@ import DataManagement from './pages/DataManagement';
 import PrincipalManagement from './pages/PrincipalManagement';
 import AccountSettings from './pages/AccountSettings';
 
-const THEME_STORAGE_KEY = 'shikshaguard_theme';
-
 const NAV_GROUPS = [
   {
     id: 'monitoring',
@@ -263,20 +261,14 @@ function readStoredUser() {
   return null;
 }
 
-function readStoredTheme() {
-  const saved = localStorage.getItem(THEME_STORAGE_KEY);
-  return saved === 'light' ? 'light' : 'dark';
-}
-
 function App() {
   const [user, setUser] = React.useState(readStoredUser);
-  const [theme, setTheme] = React.useState(readStoredTheme);
+  const [theme, setTheme] = React.useState('light');
   const location = useLocation();
   const navigate = useNavigate();
 
   React.useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
-    localStorage.setItem(THEME_STORAGE_KEY, theme);
     const metaTheme = document.querySelector('meta[name="theme-color"]');
     if (metaTheme) {
       metaTheme.setAttribute('content', theme === 'dark' ? '#07090d' : '#0b3d91');

@@ -1,16 +1,15 @@
 <!doctype html>
-<html lang="en" data-theme="dark">
+<html lang="en" data-theme="light">
   <head>
     <meta charset="UTF-8" />
-    <!-- Theme Bootstrap (prevents flash of wrong theme; defaults to high-contrast dark mode) -->
+    <!-- Theme Bootstrap (always opens in light mode by default) -->
     <script>
       (function () {
         try {
-          var saved = localStorage.getItem('shikshaguard_theme');
-          var theme = saved === 'light' || saved === 'dark' ? saved : 'dark';
-          document.documentElement.setAttribute('data-theme', theme);
+          localStorage.removeItem('shikshaguard_theme');
+          document.documentElement.setAttribute('data-theme', 'light');
         } catch (e) {
-          document.documentElement.setAttribute('data-theme', 'dark');
+          document.documentElement.setAttribute('data-theme', 'light');
         }
       })();
     </script>
@@ -23,10 +22,10 @@
     <link rel="manifest" href="/manifest.json" />
     <!-- Viewport and Meta Tags -->
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="theme-color" content="#07090d" />
+    <meta name="theme-color" content="#0b3d91" />
     <meta name="description" content="ShikshaGuard - Ministry of Education Samagra Shiksha School Infrastructure Assessment System" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="apple-mobile-web-app-title" content="ShikshaGuard" />
     <title>ShikshaGuard | Samagra Shiksha Infrastructure Portal</title>
   </head>
