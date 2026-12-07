@@ -1,10 +1,11 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Key, User, ShieldCheck, GraduationCap, ArrowRight, AlertCircle, Loader, Eye, EyeOff } from 'lucide-react';
 import api from '../api';
 import '../styles/login.css';
 
 const Login = ({ onLoginSuccess }) => {
-    const [isRegisterMode, setIsRegisterMode] = useState(false);
+    const [mode, setMode] = useState('login'); // 'login' | 'register' | 'setup-admin'
+    const [hasAdmin, setHasAdmin] = useState(true);
     const [activeRole, setActiveRole] = useState('admin');
     const [showPassword, setShowPassword] = useState(false);
     const [showRegisterPassword, setShowRegisterPassword] = useState(false);
@@ -20,8 +21,28 @@ const Login = ({ onLoginSuccess }) => {
         password: '',
         confirm_password: ''
     });
+    const [setupData, setSetupData] = useState({
+        full_name: '',
+        username: '',
+        password: '',
+        confirm_password: ''
+    });
     const [status, setStatus] = useState({ loading: false, error: null });
     const [focusedField, setFocusedField] = useState(null);
+
+    useEffect(() => {
+        let active = true;
+        api.get('/auth/setup-status')
+            .then((res) => {
+                if (active && typeof res.data?.has_admin === 'boolean') {
+                    setHasAdmin(res.data.has_admin);
+                }
+            })
+            .catch(() => {});
+        return () => {
+            active = false;
+        };
+    }, []);
 
     const handleRoleSwitch = (role) => {
         setActiveRole(role);
@@ -38,6 +59,10 @@ const Login = ({ onLoginSuccess }) => {
 
     const handleRegisterChange = (e) => {
         setRegisterData({ ...registerData, [e.target.name]: e.target.value });
+    };
+
+    const handleSetupChange = (e) => {
+        setSetupData({ ...setupData, [e.target.name]: e.target.value });
     };
 
     const handleSubmit = async (e) => {
@@ -115,7 +140,7 @@ const Login = ({ onLoginSuccess }) => {
             onLoginSuccess({ role, school: school_pseudocode, fullName: full_name });
         } catch (err) {
             if (registered) {
-                setIsRegisterMode(false);
+                setMode('login');
                 setActiveRole('principal');
                 setCredentials({ username: registerData.username, password: '' });
                 setStatus({
@@ -128,6 +153,39 @@ const Login = ({ onLoginSuccess }) => {
                     error: err.response?.data?.detail || 'Registration failed. Please try again.'
                 });
             }
+        }
+    };
+
+    const handleSetupAdminSubmit = async (e) => {
+        e.preventDefault();
+        setStatus({ loading: true, error: null });
+
+        if (setupData.password !== setupData.confirm_password) {
+            setStatus({ loading: false, error: 'Passwords do not match.' });
+            return;
+        }
+
+        try {
+            const response = await api.post('/auth/setup-admin', {
+                full_name: setupData.full_name.trim(),
+                username: setupData.username.trim(),
+                password: setupData.password,
+            });
+            const { access_token, role, full_name, school_pseudocode } = response.data;
+            localStorage.setItem('token', access_token);
+            localStorage.setItem('role', role);
+            if (full_name) localStorage.setItem('full_name', full_name);
+            else localStorage.removeItem('full_name');
+            if (school_pseudocode) localStorage.setItem('school_pseudocode', school_pseudocode);
+            else localStorage.removeItem('school_pseudocode');
+
+            setHasAdmin(true);
+            onLoginSuccess({ role, school: school_pseudocode, fullName: full_name });
+        } catch (err) {
+            setStatus({
+                loading: false,
+                error: err.response?.data?.detail || 'Initial administrator setup failed.'
+            });
         }
     };
 
@@ -172,7 +230,7 @@ const Login = ({ onLoginSuccess }) => {
 
                 <div className="login-right">
                     <div className="login-card">
-                        {!isRegisterMode ? (
+                        {mode === 'login' ? (
                             <>
                                 <div className="role-selector" role="tablist" aria-label="Select portal role">
                                     {roleOptions.map((role) => {
@@ -276,6 +334,24 @@ const Login = ({ onLoginSuccess }) => {
                                         )}
                                     </button>
 
+                                    {activeRole === 'admin' && !hasAdmin && (
+                                        <div className="register-footer">
+                                            <p style={{ fontSize: '0.84rem', color: 'var(--text-secondary)', marginBottom: '0.45rem' }}>
+                                                No administrator is configured on this database yet.
+                                            </p>
+                                            <button
+                                                type="button"
+                                                className="register-link-btn"
+                                                onClick={() => {
+                                                    setMode('setup-admin');
+                                                    setStatus({ loading: false, error: null });
+                                                }}
+                                            >
+                                                Set Up Initial Admin Account
+                                            </button>
+                                        </div>
+                                    )}
+
                                     {activeRole === 'principal' && (
                                         <div className="register-footer">
                                             <p style={{ fontSize: '0.84rem', color: 'var(--text-secondary)', marginBottom: '0.45rem' }}>
@@ -285,7 +361,7 @@ const Login = ({ onLoginSuccess }) => {
                                                 type="button"
                                                 className="register-link-btn"
                                                 onClick={() => {
-                                                    setIsRegisterMode(true);
+                                                    setMode('register');
                                                     setStatus({ loading: false, error: null });
                                                 }}
                                             >
@@ -293,6 +369,155 @@ const Login = ({ onLoginSuccess }) => {
                                             </button>
                                         </div>
                                     )}
+                                </form>
+                            </>
+                        ) : mode === 'setup-admin' ? (
+                            <>
+                                <div style={{ marginBottom: '1.35rem' }}>
+                                    <h2 style={{ fontSize: '1.35rem', fontWeight: 800, margin: '0 0 0.3rem' }}>
+                                        Initialize Administrator
+                                    </h2>
+                                    <p style={{ color: 'var(--text-secondary)', fontSize: '0.85rem', margin: 0 }}>
+                                        Create the initial administrator credentials (can be updated later inside Account &amp; Security).
+                                    </p>
+                                </div>
+
+                                <form onSubmit={handleSetupAdminSubmit} className="login-form">
+                                    <div className="form-group">
+                                        <label className="form-label" htmlFor="setup-fullname">
+                                            <User size={15} />
+                                            <span>Full Name</span>
+                                        </label>
+                                        <div className={`input-wrapper ${focusedField === 'setup_full_name' ? 'focused' : ''}`}>
+                                            <input
+                                                id="setup-fullname"
+                                                type="text"
+                                                name="full_name"
+                                                className="login-input"
+                                                placeholder="System Administrator"
+                                                required
+                                                value={setupData.full_name}
+                                                onChange={handleSetupChange}
+                                                onFocus={() => setFocusedField('setup_full_name')}
+                                                onBlur={() => setFocusedField(null)}
+                                            />
+                                        </div>
+                                    </div>
+
+                                    <div className="form-group">
+                                        <label className="form-label" htmlFor="setup-username">
+                                            <ShieldCheck size={15} />
+                                            <span>Admin Username</span>
+                                        </label>
+                                        <div className={`input-wrapper ${focusedField === 'setup_username' ? 'focused' : ''}`}>
+                                            <input
+                                                id="setup-username"
+                                                type="text"
+                                                name="username"
+                                                className="login-input"
+                                                placeholder="Choose an admin username"
+                                                minLength={3}
+                                                required
+                                                value={setupData.username}
+                                                onChange={handleSetupChange}
+                                                onFocus={() => setFocusedField('setup_username')}
+                                                onBlur={() => setFocusedField(null)}
+                                            />
+                                        </div>
+                                    </div>
+
+                                    <div className="form-group">
+                                        <label className="form-label" htmlFor="setup-password">
+                                            <Key size={15} />
+                                            <span>Password</span>
+                                        </label>
+                                        <div className={`input-wrapper ${focusedField === 'setup_password' ? 'focused' : ''}`}>
+                                            <input
+                                                id="setup-password"
+                                                type={showRegisterPassword ? 'text' : 'password'}
+                                                name="password"
+                                                className="login-input"
+                                                placeholder="Minimum 6 characters"
+                                                minLength={6}
+                                                required
+                                                value={setupData.password}
+                                                onChange={handleSetupChange}
+                                                onFocus={() => setFocusedField('setup_password')}
+                                                onBlur={() => setFocusedField(null)}
+                                            />
+                                            <button
+                                                type="button"
+                                                className="password-toggle"
+                                                onClick={() => setShowRegisterPassword(!showRegisterPassword)}
+                                                aria-label={showRegisterPassword ? 'Hide password' : 'Show password'}
+                                            >
+                                                {showRegisterPassword ? <EyeOff size={17} /> : <Eye size={17} />}
+                                            </button>
+                                        </div>
+                                    </div>
+
+                                    <div className="form-group">
+                                        <label className="form-label" htmlFor="setup-confirm">
+                                            <Key size={15} />
+                                            <span>Confirm Password</span>
+                                        </label>
+                                        <div className={`input-wrapper ${focusedField === 'setup_confirm' ? 'focused' : ''}`}>
+                                            <input
+                                                id="setup-confirm"
+                                                type={showRegisterConfirmPassword ? 'text' : 'password'}
+                                                name="confirm_password"
+                                                className="login-input"
+                                                placeholder="Confirm password"
+                                                required
+                                                value={setupData.confirm_password}
+                                                onChange={handleSetupChange}
+                                                onFocus={() => setFocusedField('setup_confirm')}
+                                                onBlur={() => setFocusedField(null)}
+                                            />
+                                            <button
+                                                type="button"
+                                                className="password-toggle"
+                                                onClick={() => setShowRegisterConfirmPassword(!showRegisterConfirmPassword)}
+                                                aria-label={showRegisterConfirmPassword ? 'Hide password' : 'Show password'}
+                                            >
+                                                {showRegisterConfirmPassword ? <EyeOff size={17} /> : <Eye size={17} />}
+                                            </button>
+                                        </div>
+                                    </div>
+
+                                    {status.error && (
+                                        <div className="error-alert" role="alert">
+                                            <AlertCircle size={17} style={{ flexShrink: 0 }} />
+                                            <span>{status.error}</span>
+                                        </div>
+                                    )}
+
+                                    <button type="submit" className="login-button" disabled={status.loading}>
+                                        {status.loading ? (
+                                            <>
+                                                <Loader size={17} className="spinner" />
+                                                <span>Configuring Admin...</span>
+                                            </>
+                                        ) : (
+                                            <>
+                                                <span>Create &amp; Sign In</span>
+                                                <ArrowRight size={17} />
+                                            </>
+                                        )}
+                                    </button>
+
+                                    <div className="register-footer">
+                                        <button
+                                            type="button"
+                                            className="register-link-btn"
+                                            onClick={() => {
+                                                setMode('login');
+                                                setStatus({ loading: false, error: null });
+                                            }}
+                                        >
+                                            Back to Sign In
+                                        </button>
+                                    </div>
                                 </form>
                             </>
                         ) : (
@@ -465,7 +690,7 @@ const Login = ({ onLoginSuccess }) => {
                                             type="button"
                                             className="register-link-btn"
                                             onClick={() => {
-                                                setIsRegisterMode(false);
+                                                setMode('login');
                                                 setStatus({ loading: false, error: null });
                                                 setRegisterData({
                                                     full_name: '',

@@ -65,14 +65,25 @@ DEFAULT_ADMIN_PASSWORD = os.getenv("DEFAULT_ADMIN_PASSWORD", "")  # empty = no d
 # ─────────────────────────────────────────────
 # SERVER
 # ─────────────────────────────────────────────
+_DEFAULT_CORS_ORIGINS = [
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "https://shikshaguard-frontend.onrender.com",
+]
+_raw_cors_origins = os.getenv("CORS_ORIGINS", "")
 CORS_ORIGINS = [
     origin.strip().rstrip("/")
-    for origin in os.getenv(
-        "CORS_ORIGINS",
-        "http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173,http://127.0.0.1:5173,https://shikshaguard-frontend.onrender.com",
-    ).split(",")
+    for origin in _raw_cors_origins.split(",")
     if origin.strip() and origin.strip() != "*"
 ]
+if not CORS_ORIGINS:
+    if _raw_cors_origins.strip() == "*":
+        _config_log.warning(
+            "CORS_ORIGINS='*' cannot be used with allow_credentials=True; falling back to default origins."
+        )
+    CORS_ORIGINS = list(_DEFAULT_CORS_ORIGINS)
 CORS_ORIGIN_REGEX = os.getenv("CORS_ORIGIN_REGEX", "").strip()
 RATE_LIMIT_PER_MINUTE = int(os.getenv("RATE_LIMIT_PER_MINUTE", "120"))
 

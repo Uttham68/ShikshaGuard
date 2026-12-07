@@ -18,6 +18,7 @@ import {
   Sun,
   Moon,
   Landmark,
+  KeyRound,
 } from 'lucide-react';
 
 import api, { clearAuthStorage } from './api';
@@ -32,6 +33,7 @@ import Forecaster from './pages/Forecaster';
 import SchoolProfile from './pages/SchoolProfile';
 import DataManagement from './pages/DataManagement';
 import PrincipalManagement from './pages/PrincipalManagement';
+import AccountSettings from './pages/AccountSettings';
 
 const THEME_STORAGE_KEY = 'shikshaguard_theme';
 
@@ -210,6 +212,20 @@ const Sidebar = ({ user, onLogout }) => {
               {identityDetail}
             </div>
           </div>
+          <Link
+            to="/account"
+            title="Account & Security"
+            className={`nav-link ${location.pathname === '/account' ? 'active' : ''}`}
+            aria-current={location.pathname === '/account' ? 'page' : undefined}
+            onClick={() => setMobileMenuOpen(false)}
+            style={{ marginBottom: '8px' }}
+          >
+            <div className="nav-link-label">
+              <KeyRound size={16} />
+              <span>Account &amp; Security</span>
+            </div>
+            {location.pathname === '/account' && <ChevronRight size={14} className="nav-chevron" />}
+          </Link>
           <button
             type="button"
             onClick={onLogout}
@@ -416,6 +432,16 @@ function App() {
             element={
               <ProtectedRoute user={user} allowedRoles={['admin']}>
                 <AiControlCenter />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/account"
+            element={
+              <ProtectedRoute user={user} allowedRoles={['admin', 'principal']}>
+                <AccountSettings
+                  onProfileUpdated={(updated) => setUser((prev) => ({ ...(prev || {}), ...updated }))}
+                />
               </ProtectedRoute>
             }
           />

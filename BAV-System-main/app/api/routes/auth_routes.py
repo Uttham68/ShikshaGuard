@@ -134,6 +134,48 @@ class UpdateUserRequest(BaseModel):
         return s or None
 
 
+class SetupAdminRequest(BaseModel):
+    full_name: str
+    username:  str
+    password:  str
+
+    @field_validator("full_name")
+    @classmethod
+    def _clean_full_name(cls, v: str) -> str:
+        return _strip_non_empty(v, "Full name", 1)
+
+    @field_validator("username")
+    @classmethod
+    def _clean_username(cls, v: str) -> str:
+        return _strip_non_empty(v, "Username", 3)
+
+    @field_validator("password")
+    @classmethod
+    def _check_password(cls, v: str) -> str:
+        return _validate_password_value(v)
+
+
+class UpdateMyProfileRequest(BaseModel):
+    full_name:        Optional[str] = None
+    username:         Optional[str] = None
+    current_password: Optional[str] = None
+
+    @field_validator("username")
+    @classmethod
+    def _clean_username(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        return _strip_non_empty(v, "Username", 3)
+
+    @field_validator("full_name")
+    @classmethod
+    def _clean_full_name(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        s = v.strip()
+        return s or None
+
+
 class SchoolUpdateRequest(BaseModel):
     school_level:      Optional[Literal["primary", "upper_primary", "secondary", "composite"]] = None
     total_students:    Optional[float] = Field(None, ge=0)
@@ -238,6 +280,113 @@ def get_profile(
             }
 
     return result
+
+
+@router.get("/setup-status")
+def get_setup_status(db: Session = Depends(get_db)):
+    """Check whether at least one administrator account is already configured."""
+    has_admin = db.query(User).filter(User.role == "admin").count() > 0
+    return {"has_admin": has_admin}
+
+
+@router.post("/setup-admin")
+@limiter.limit("5/hour")
+def setup_initial_admin(
+    request: Request,
+    req:     SetupAdminRequest,
+    db:      Session = Depends(get_db),
+):
+    """
+    One-time initial administrator setup endpoint.
+    Disabled automatically as soon as an admin account exists in the database.
+    """
+    if db.query(User).filter(User.role == "admin").count() > 0:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Administrator account is already configured.",
+        )
+
+    if db.query(User).filter(User.username == req.username).first():
+        raise HTTPException(status_code=400, detail=f"Username '{req.username}' already exists")
+
+    admin_user = User(
+        username=req.username,
+        hashed_password=hash_password(req.password),
+        role="admin",
+        full_name=req.full_name,
+        school_pseudocode=None,
+        is_active=True,
+        last_login=datetime.now(timezone.utc),
+    )
+    try:
+        db.add(admin_user)
+        db.commit()
+        db.refresh(admin_user)
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=400, detail="Could not create initial administrator account")
+
+    token = create_token({
+        "sub":               admin_user.username,
+        "role":              admin_user.role,
+        "school_pseudocode": admin_user.school_pseudocode,
+    })
+
+    return {
+        "access_token":      token,
+        "token_type":        "bearer",
+        "role":              admin_user.role,
+        "username":          admin_user.username,
+        "full_name":         admin_user.full_name,
+        "school_pseudocode": admin_user.school_pseudocode,
+    }
+
+
+@router.put("/me")
+def update_my_profile(
+    req:          UpdateMyProfileRequest,
+    current_user: User    = Depends(get_current_user),
+    db:           Session = Depends(get_db),
+):
+    """
+    Update current authenticated user's display name and/or username.
+    Changing username requires confirming current_password and returns a refreshed JWT.
+    """
+    if req.full_name is not None:
+        current_user.full_name = req.full_name
+
+    if req.username is not None and req.username != current_user.username:
+        if not req.current_password or not verify_password(req.current_password, current_user.hashed_password):
+            raise HTTPException(
+                status_code=400,
+                detail="Current password is required and must be correct to change your username.",
+            )
+        if db.query(User).filter(User.username == req.username, User.id != current_user.id).first():
+            raise HTTPException(status_code=400, detail=f"Username '{req.username}' already exists")
+        current_user.username = req.username
+
+    try:
+        db.commit()
+        db.refresh(current_user)
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=400, detail="Could not update profile")
+
+    token = create_token({
+        "sub":               current_user.username,
+        "role":              current_user.role,
+        "school_pseudocode": current_user.school_pseudocode,
+    })
+
+    return {
+        "message":           "Profile updated successfully",
+        "access_token":      token,
+        "token_type":        "bearer",
+        "role":              current_user.role,
+        "username":          current_user.username,
+        "full_name":         current_user.full_name,
+        "school_pseudocode": current_user.school_pseudocode,
+    }
 
 
 # ─────────────────────────────────────────────────────────────
