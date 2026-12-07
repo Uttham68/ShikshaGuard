@@ -28,6 +28,7 @@ from config import (
     MIN_TRAINING_SAMPLES,
     MODEL_ANOMALY,
     MODEL_FEATURES,
+    MODEL_FORECASTER,
     MODEL_VALIDATOR,
 )
 from app.api.auth.auth import require_admin
@@ -224,6 +225,45 @@ def start_background_training(background_tasks: BackgroundTasks) -> dict:
         "message":      "Training started. Poll GET /data/training-status for progress.",
         "started_at":   started,
     }
+
+
+def ensure_models_trained_bg() -> bool:
+    """
+    Start background training on server boot when any required ML artifact is missing
+    (for example, on ephemeral cloud hosts where app/models/artifacts is gitignored).
+    Returns True if background training was launched.
+    """
+    artifacts_ready = (
+        MODEL_VALIDATOR.exists()
+        and MODEL_ANOMALY.exists()
+        and MODEL_FORECASTER.exists()
+    )
+    if artifacts_ready or not FINAL_DATASET.exists():
+        return False
+
+    try:
+        row_count = len(pd.read_csv(FINAL_DATASET))
+    except Exception:
+        log.warning("Could not inspect final_dataset.csv for startup training", exc_info=True)
+        return False
+
+    if row_count < MIN_TRAINING_SAMPLES:
+        return False
+
+    with _training_lock:
+        if _training_state["status"] == "running":
+            return False
+        _training_state.update({
+            "status":       "running",
+            "started_at":   datetime.now(timezone.utc).isoformat(),
+            "completed_at": None,
+            "message":      f"Startup auto-training started on {row_count} rows...",
+            "log_tail":     "",
+        })
+
+    threading.Thread(target=_run_training_bg, daemon=True).start()
+    log.info("Startup background model training triggered (missing artifacts detected)")
+    return True
 
 
 @router.get("/training-status")

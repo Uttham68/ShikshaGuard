@@ -30,6 +30,7 @@ from sqlalchemy.orm import Session
 from config import (
     ARTIFACTS_DIR,
     CORS_ORIGINS,
+    CORS_ORIGIN_REGEX,
     ENV,
     FINAL_DATASET,
     INTERVENTION_COST_NORMS,
@@ -40,6 +41,7 @@ from app.api.auth.auth import get_current_user, require_admin, require_principal
 from app.api.limiter import limiter
 from app.api.routes.auth_routes import router as auth_router
 from app.api.routes.data_routes import (
+    ensure_models_trained_bg,
     register_post_train_callback,
     router as data_router,
     start_background_training,
@@ -101,6 +103,11 @@ async def lifespan(_app: FastAPI):
     except Exception as e:
         log.warning(f"User seeding skipped: {e}")
 
+    try:
+        ensure_models_trained_bg()
+    except Exception as e:
+        log.warning(f"Startup model check skipped: {e}")
+
     yield
 
 
@@ -126,6 +133,7 @@ app.add_middleware(SlowAPIMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,
+    allow_origin_regex=CORS_ORIGIN_REGEX or None,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type", "Bypass-Tunnel-Reminder"],
