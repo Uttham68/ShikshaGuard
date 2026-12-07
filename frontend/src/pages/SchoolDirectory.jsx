@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { Search, Building, Users, AlertTriangle, GraduationCap, MapPin, TrendingUp, Clock, Calculator, BarChart2 } from 'lucide-react';
+import { Search, Building, Users, TrendingUp, Calculator, BarChart2, GraduationCap } from 'lucide-react';
 import api from '../api';
+import { PageHeader, StatusBanner, EmptyState, SkeletonPanel } from '../components/UiPrimitives';
 
 const SchoolDirectory = () => {
     const [query, setQuery] = useState('');
@@ -9,145 +10,242 @@ const SchoolDirectory = () => {
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState(null);
 
-    const handleSearch = async (e) => {
-        e.preventDefault();
-        if (!query.trim()) return;
+    const runSearch = async (rawQuery) => {
+        const trimmed = rawQuery.trim();
+        if (!trimmed) return;
 
         setLoading(true);
         setError(null);
-        
+        setSchool(null);
+        setForecast(null);
+
         try {
-            const [schoolRes, forecastRes] = await Promise.all([
-                api.get(`/school/${query.trim()}`),
-                api.post('/forecast', { 
-                    total_students: 0, 
-                    school_pseudocode: query.trim(),
-                    years_ahead: 5
-                }).catch(() => null)
-            ]);
-            
-            setSchool(schoolRes.data);
-            setForecast(forecastRes?.data);
+            const schoolRes = await api.get(`/school/${encodeURIComponent(trimmed)}`);
+            const s = schoolRes.data;
+            setSchool(s);
+
+            const forecastRes = await api.post('/forecast', {
+                school_pseudocode: s.pseudocode,
+                total_students: s.total_students ?? 0,
+                total_tch: Math.max(s.total_tch || 1, 1),
+                classrooms_total: Math.max(s.classrooms_total || 1, 1),
+                school_level: s.school_level || 'primary',
+                years_ahead: 5,
+            }).catch(() => null);
+
+            setForecast(forecastRes?.data || null);
         } catch (err) {
-            setError(err.response?.data?.detail || "Institution profile not found in database.");
+            setSchool(null);
+            setForecast(null);
+            setError(err.response?.data?.detail || 'Institution profile not found in database.');
         } finally {
             setLoading(false);
         }
     };
 
+    const handleSearch = (e) => {
+        e.preventDefault();
+        runSearch(query);
+    };
+
+    const riskBadgeClass = (level) => {
+        if (level === 'High') return 'badge-danger';
+        if (level === 'Medium') return 'badge-warning';
+        return 'badge-success';
+    };
+
     return (
         <div className="animate-fade-in">
-            <header style={{ marginBottom: '3rem' }}>
-                <h1 style={{ marginBottom: '0.25rem' }}>Institution Search</h1>
-                <p style={{ color: 'var(--text-muted)', fontSize: '1rem' }}>Lookup school baselines and enrollment projections.</p>
-            </header>
+            <PageHeader
+                eyebrow="UDISE+ Directory"
+                title="Institution Search"
+                subtitle="Lookup verified school baseline metrics, risk tier, and 5-year enrollment forecasts."
+            />
 
-            {/* Search Input */}
-            <div className="glass-panel" style={{ padding: '1.5rem', marginBottom: '3rem' }}>
-                <form onSubmit={handleSearch} style={{ display: 'flex', gap: '1rem' }}>
-                    <div style={{ flex: 1, position: 'relative' }}>
-                        <Search style={{ position: 'absolute', left: '1rem', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)' }} size={18} />
-                        <input 
-                            className="input-field" 
-                            style={{ paddingLeft: '3rem' }}
-                            placeholder="Enter 7-digit UDISE code (e.g. 1003076)"
+            <div className="section-card" style={{ marginBottom: '1.75rem' }}>
+                <form onSubmit={handleSearch} className="filter-bar" style={{ marginBottom: 0 }}>
+                    <div className="search-input-wrap">
+                        <Search className="search-input-icon" size={17} />
+                        <input
+                            className="input-field search-input-field tabular"
+                            placeholder="Enter school UDISE / pseudocode (e.g. 1003076)"
                             value={query}
                             onChange={(e) => setQuery(e.target.value)}
+                            aria-label="School UDISE code"
                         />
                     </div>
-                    <button type="submit" className="btn btn-primary" disabled={loading}>
-                        {loading ? 'Searching...' : 'Search AI Base'}
+                    <button type="submit" className="btn btn-primary" disabled={loading || !query.trim()}>
+                        {loading ? 'Searching...' : 'Search UDISE Base'}
                     </button>
                 </form>
             </div>
 
-            {error && (
-                <div style={{ background: 'rgba(239, 68, 68, 0.05)', padding: '1rem', borderRadius: '8px', border: '1px solid rgba(239, 68, 68, 0.1)', color: 'var(--danger)', display: 'flex', gap: '0.75rem', alignItems: 'center', marginBottom: '2rem', fontSize: '0.875rem' }}>
-                    <AlertTriangle size={18} /> {error}
-                </div>
-            )}
+            {error && <StatusBanner type="error" message={error} onDismiss={() => setError(null)} />}
 
-            {school && !loading && (
-                <div className="animate-fade-in" style={{ display: 'flex', flexDirection: 'column', gap: '3rem' }}>
-                    
-                    {/* Institution Profile */}
-                    <div style={{ display: 'grid', gridTemplateColumns: '1.5fr 1fr', gap: '2rem' }}>
-                        <div className="glass-panel" style={{ padding: '2rem' }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '1.25rem', marginBottom: '2rem' }}>
-                                <div style={{ width: '48px', height: '48px', background: 'var(--bg-secondary)', borderRadius: '8px', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--accent-blue)' }}>
-                                    <Building size={24} />
+            {loading ? (
+                <div style={{ display: 'grid', gap: '1.5rem' }}>
+                    <SkeletonPanel height={190} />
+                    <SkeletonPanel height={200} />
+                </div>
+            ) : !school ? (
+                <EmptyState
+                    icon={<Search size={24} />}
+                    title="Search by UDISE Code"
+                    description="Enter a registered school UDISE identifier to inspect staffing ratios, classroom baselines, and 5-year projections."
+                    action={
+                        <button
+                            type="button"
+                            className="btn"
+                            onClick={() => {
+                                setQuery('1003076');
+                                runSearch('1003076');
+                            }}
+                        >
+                            Try sample UDISE 1003076
+                        </button>
+                    }
+                />
+            ) : (
+                <div className="animate-fade-in" style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
+                    <div className="split-grid">
+                        <div className="section-card">
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '1rem', marginBottom: '1.5rem' }}>
+                                <div className="kpi-icon-box" style={{ width: '46px', height: '46px' }}>
+                                    <Building size={22} />
                                 </div>
                                 <div>
-                                    <h2 style={{ fontSize: '1.5rem', fontWeight: 700, margin: 0 }}>{school.school_name}</h2>
-                                    <p style={{ color: 'var(--text-muted)', fontSize: '0.875rem', margin: '0.25rem 0 0 0' }}>{school.pseudocode} • {school.school_level}</p>
+                                    <h2 style={{ fontSize: '1.35rem', fontWeight: 800, margin: 0 }}>{school.school_name}</h2>
+                                    <p className="tabular" style={{ color: 'var(--text-muted)', fontSize: '0.84rem', margin: '0.25rem 0 0' }}>
+                                        UDISE {school.pseudocode} • {school.school_level || 'primary'}
+                                    </p>
                                 </div>
                             </div>
 
-                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '2rem' }}>
-                                <div>
-                                    <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', textTransform: 'uppercase', fontWeight: 600, marginBottom: '0.5rem' }}>Active Enrollment</div>
-                                    <div style={{ fontSize: '1.5rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                                        <Users size={20} color="var(--accent-blue)" /> {school.total_students}
+                            <div className="kpi-grid kpi-grid-3" style={{ marginBottom: 0 }}>
+                                <div className="glass-card" style={{ padding: '1rem' }}>
+                                    <div className="kpi-label" style={{ marginBottom: '0.4rem' }}>Enrollment</div>
+                                    <div className="kpi-value" style={{ fontSize: '1.45rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                                        <Users size={17} color="var(--accent-blue)" /> {(school.total_students ?? 0).toLocaleString()}
                                     </div>
                                 </div>
-                                <div>
-                                    <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', textTransform: 'uppercase', fontWeight: 600, marginBottom: '0.5rem' }}>Resources</div>
-                                    <div style={{ fontSize: '1.5rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                                        <Calculator size={20} color="var(--accent-purple)" /> {school.total_tch} Staff
+                                <div className="glass-card" style={{ padding: '1rem' }}>
+                                    <div className="kpi-label" style={{ marginBottom: '0.4rem' }}>Teaching Staff</div>
+                                    <div className="kpi-value" style={{ fontSize: '1.45rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                                        <GraduationCap size={17} color="var(--accent-purple)" /> {school.total_tch ?? 0}
+                                    </div>
+                                </div>
+                                <div className="glass-card" style={{ padding: '1rem' }}>
+                                    <div className="kpi-label" style={{ marginBottom: '0.4rem' }}>Classrooms</div>
+                                    <div className="kpi-value" style={{ fontSize: '1.45rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                                        <Calculator size={17} color="var(--accent-cyan)" /> {school.classrooms_total ?? 0}
                                     </div>
                                 </div>
                             </div>
                         </div>
 
-                        <div className="glass-panel" style={{ padding: '2rem', display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'center', textAlign: 'center' }}>
-                            <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', textTransform: 'uppercase', fontWeight: 600, marginBottom: '1rem' }}>AI Threat Index</div>
-                            <div style={{ fontSize: '3rem', fontWeight: 800, color: school.risk_score > 70 ? 'var(--danger)' : 'var(--text-primary)', letterSpacing: '-0.05em' }}>
-                                {school.risk_score?.toFixed(1)}
+                        <div className="section-card" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'center', textAlign: 'center', minHeight: '220px' }}>
+                            <div className="kpi-label" style={{ marginBottom: '0.75rem' }}>AI Threat Index</div>
+                            <div
+                                className="kpi-value tabular"
+                                style={{
+                                    fontSize: '3.1rem',
+                                    color:
+                                        (school.risk_score ?? 0) >= 70
+                                            ? 'var(--status-rejected)'
+                                            : (school.risk_score ?? 0) >= 35
+                                              ? 'var(--status-flagged)'
+                                              : 'var(--text-primary)',
+                                }}
+                            >
+                                {Number(school.risk_score ?? 0).toFixed(1)}
                             </div>
-                            <div style={{ marginTop: '0.5rem' }}>
-                                <span className={`badge ${school.risk_level === 'High' ? 'badge-danger' : 'badge-success'}`}>
-                                    {school.risk_level} Priority
+                            <div style={{ marginTop: '0.75rem' }}>
+                                <span className={`badge ${riskBadgeClass(school.risk_level)}`}>
+                                    {school.risk_level || 'Low'} Priority
                                 </span>
                             </div>
                         </div>
                     </div>
 
-                    {/* Forecast Section */}
                     {forecast && (
-                        <div className="glass-panel" style={{ padding: '2rem' }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '2rem' }}>
-                                <BarChart2 size={20} color="var(--accent-purple)" />
-                                <h3 style={{ fontSize: '1.125rem', fontWeight: 700, margin: 0 }}>Enrollment Projections (5-Year AI Forecast)</h3>
-                            </div>
-                            
-                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: '1rem', marginBottom: '2rem' }}>
-                                {forecast.projected_enrollment.map((proj, i) => (
-                                    <div key={i} style={{ padding: '1.25rem', background: 'rgba(255,255,255,0.03)', borderRadius: '8px', textAlign: 'center' }}>
-                                        <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginBottom: '0.5rem' }}>Year {proj.year}</div>
-                                        <div style={{ fontSize: '1.25rem', fontWeight: 700 }}>{proj.projected_students}</div>
-                                        <div style={{ fontSize: '0.7rem', color: 'var(--success)', marginTop: '0.5rem', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.2rem' }}>
-                                            <TrendingUp size={10}/> +{((proj.projected_students / school.total_students - 1) * 100).toFixed(0)}%
-                                        </div>
-                                    </div>
-                                ))}
+                        <div className="section-card">
+                            <div className="section-header">
+                                <div className="section-header-title">
+                                    <BarChart2 size={18} color="var(--accent-purple)" />
+                                    <h3>Enrollment Projections (5-Year AI Forecast)</h3>
+                                </div>
+                                <span className="badge badge-info">5-Year Horizon</span>
                             </div>
 
-                            <div style={{ background: 'rgba(59, 130, 246, 0.05)', padding: '1.25rem', borderRadius: '8px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                                <div>
-                                    <div style={{ fontSize: '0.875rem', fontWeight: 600 }}>Capacity Exhaustion Oracle</div>
-                                    <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginTop: '0.25rem' }}>Predicted requirements for Year {forecast.final_year_projection.year}</div>
-                                </div>
-                                <div style={{ display: 'flex', gap: '2rem' }}>
-                                    <div style={{ textAlign: 'right' }}>
-                                        <div style={{ fontSize: '1rem', fontWeight: 700 }}>+{forecast.final_year_projection.classrooms_needed}</div>
-                                        <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>Rooms</div>
-                                    </div>
-                                    <div style={{ textAlign: 'right' }}>
-                                        <div style={{ fontSize: '1rem', fontWeight: 700 }}>+{forecast.final_year_projection.teachers_needed}</div>
-                                        <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>Staff</div>
-                                    </div>
-                                </div>
+                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0, 1fr))', gap: '0.85rem', marginBottom: '1.25rem' }}>
+                                {(forecast.projected_enrollment || []).map((proj) => {
+                                    const baseStudents = Number(school.total_students ?? 0);
+                                    const pct = baseStudents > 0 ? ((proj.projected_students / baseStudents - 1) * 100) : 0;
+                                    const pctLabel = `${pct >= 0 ? '+' : ''}${pct.toFixed(0)}%`;
+                                    return (
+                                        <div key={proj.year} className="glass-card tabular" style={{ padding: '1rem', textAlign: 'center' }}>
+                                            <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: 700, textTransform: 'uppercase', marginBottom: '0.35rem' }}>
+                                                Year {proj.year}
+                                            </div>
+                                            <div style={{ fontSize: '1.3rem', fontWeight: 800, color: 'var(--text-primary)' }}>
+                                                {proj.projected_students}
+                                            </div>
+                                            <div
+                                                style={{
+                                                    fontSize: '0.72rem',
+                                                    fontWeight: 700,
+                                                    color: pct >= 0 ? 'var(--status-approved)' : 'var(--status-rejected)',
+                                                    marginTop: '0.35rem',
+                                                    display: 'inline-flex',
+                                                    alignItems: 'center',
+                                                    gap: '3px',
+                                                }}
+                                            >
+                                                <TrendingUp size={11} /> {pctLabel}
+                                            </div>
+                                        </div>
+                                    );
+                                })}
                             </div>
+
+                            {forecast.final_year_projection && (
+                                <div
+                                    style={{
+                                        background: 'var(--accent-primary-soft)',
+                                        border: '1px solid var(--accent-primary-border)',
+                                        padding: '1.1rem 1.25rem',
+                                        borderRadius: 'var(--radius)',
+                                        display: 'flex',
+                                        flexWrap: 'wrap',
+                                        justifyContent: 'space-between',
+                                        alignItems: 'center',
+                                        gap: '1rem',
+                                    }}
+                                >
+                                    <div>
+                                        <div style={{ fontSize: '0.88rem', fontWeight: 700, color: 'var(--text-primary)' }}>
+                                            Capacity Exhaustion Oracle
+                                        </div>
+                                        <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', marginTop: '0.2rem' }}>
+                                            Predicted incremental requirements for Year {forecast.final_year_projection.year}
+                                        </div>
+                                    </div>
+                                    <div style={{ display: 'flex', gap: '1.75rem' }} className="tabular">
+                                        <div style={{ textAlign: 'right' }}>
+                                            <div style={{ fontSize: '1.15rem', fontWeight: 800, color: 'var(--text-primary)' }}>
+                                                +{forecast.final_year_projection.classrooms_needed ?? 0}
+                                            </div>
+                                            <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: 600 }}>Rooms</div>
+                                        </div>
+                                        <div style={{ textAlign: 'right' }}>
+                                            <div style={{ fontSize: '1.15rem', fontWeight: 800, color: 'var(--text-primary)' }}>
+                                                +{forecast.final_year_projection.teachers_needed ?? 0}
+                                            </div>
+                                            <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: 600 }}>Staff</div>
+                                        </div>
+                                    </div>
+                                </div>
+                            )}
                         </div>
                     )}
                 </div>

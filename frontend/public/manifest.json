@@ -1,6 +1,6 @@
 {
-  "name": "ShikshaGaurd - Intelligent School Infrastructure Assessment System",
-  "short_name": "ShikshaGaurd",
+  "name": "ShikshaGuard - Intelligent School Infrastructure Assessment System",
+  "short_name": "ShikshaGuard",
   "description": "Intelligent School Infrastructure Assessment System",
   "start_url": "/",
   "scope": "/",
@@ -31,7 +31,7 @@
       "name": "Overview",
       "short_name": "Dashboard",
       "description": "Go to the dashboard overview",
-      "url": "/?mode=overview",
+      "url": "/",
       "icons": [
         {
           "src": "/favicon-32x32.png",
@@ -43,7 +43,7 @@
       "name": "School Search",
       "short_name": "Search",
       "description": "Search for schools",
-      "url": "/?mode=search",
+      "url": "/search",
       "icons": [
         {
           "src": "/favicon-32x32.png",

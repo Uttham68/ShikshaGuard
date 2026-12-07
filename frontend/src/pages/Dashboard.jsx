@@ -1,92 +1,118 @@
 import React, { useEffect, useState } from 'react';
-import { 
-    Activity, 
-    School, 
-    FileText, 
-    CheckCircle, 
-    Bell, 
-    AlertTriangle, 
-    TrendingDown, 
+import {
+    School,
+    FileText,
+    CheckCircle,
+    Bell,
+    AlertTriangle,
+    TrendingDown,
     Target,
-    Zap,
     TrendingUp,
-    ShieldAlert
+    ShieldAlert,
+    XCircle,
+    ChevronRight,
 } from 'lucide-react';
 import api from '../api';
+import {
+    PageHeader,
+    KpiCard,
+    StatusBanner,
+    EmptyState,
+    SkeletonKpiGrid,
+    SkeletonPanel,
+    SkeletonTable,
+} from '../components/UiPrimitives';
 
 const Dashboard = () => {
+    const userRole = localStorage.getItem('role');
     const [stats, setStats] = useState(null);
-    const [alerts, setAlerts] = useState(null);
+    const [alerts, setAlerts] = useState({ alerts: [] });
     const [loading, setLoading] = useState(true);
+    const [error, setError] = useState(null);
     const [issueDrilldown, setIssueDrilldown] = useState({ loading: false, data: null, error: null });
 
     useEffect(() => {
         const fetchData = async () => {
             try {
-                const userRole = localStorage.getItem('role');
-                
-                let dashboardRes;
                 if (userRole === 'principal') {
-                    // For principals: fetch their profile and proposals
-                    const profileRes = await api.get('/auth/me').catch(e => { 
-                        return { data: null };
-                    });
-                    const proposalsRes = await api.get('/my-proposals').catch(e => { 
-                        return { data: { proposals: [] } };
-                    });
-                    
-                    // Compute stats from principal's data
+                    const [profileRes, proposalsRes] = await Promise.all([
+                        api.get('/auth/me'),
+                        api.get('/my-proposals'),
+                    ]);
+
                     const profile = profileRes.data;
                     const school = profile?.school;
                     const proposals = proposalsRes.data?.proposals || [];
-                    
-                    // Calculate risk score from proposals
+
                     let totalRisk = 0;
                     let totalConfidence = 0;
                     let riskCount = 0;
                     let confidenceCount = 0;
-                    
-                    proposals.forEach(p => {
-                        if (p.risk_score !== null && p.risk_score !== undefined) {
+
+                    proposals.forEach((p) => {
+                        if (typeof p.risk_score === 'number') {
                             totalRisk += p.risk_score;
                             riskCount++;
                         }
-                        if (p.confidence !== null && p.confidence !== undefined) {
+                        if (typeof p.confidence === 'number') {
                             totalConfidence += p.confidence;
                             confidenceCount++;
                         }
                     });
-                    
-                    dashboardRes = {
-                        data: {
-                            summary: {
-                                total_schools: school ? 1 : (proposals.length > 0 ? 1 : 0),
-                                total_proposals: proposals.length,
-                                validated: riskCount,
-                            },
-                            averages: {
-                                risk_score: riskCount > 0 ? (totalRisk / riskCount).toFixed(1) : (school?.risk_score || 0),
-                                confidence: confidenceCount > 0 ? (totalConfidence / confidenceCount).toFixed(4) : 0,
-                            },
-                            top_risk_schools: (school || proposals.length > 0) ? [{
-                                pseudocode: school?.pseudocode || proposals[0]?.school_pseudocode || 'N/A',
-                                school_name: profile?.full_name || proposals[0]?.school_name || `School ${school?.pseudocode}`,
-                                risk_score: school?.risk_score || proposals[0]?.risk_score || 0,
-                                ptr: school?.ptr || 'N/A',
-                            }] : [],
-                        }
-                    };
+
+                    const avgRisk = riskCount > 0
+                        ? Number((totalRisk / riskCount).toFixed(1))
+                        : Number(school?.risk_score ?? 0);
+                    const avgConfidence = confidenceCount > 0
+                        ? Number((totalConfidence / confidenceCount).toFixed(4))
+                        : 0;
+
+                    setStats({
+                        summary: {
+                            total_schools: school || proposals.length > 0 ? 1 : 0,
+                            total_proposals: proposals.length,
+                            validated: riskCount,
+                        },
+                        averages: {
+                            risk_score: avgRisk,
+                            confidence: avgConfidence,
+                        },
+                        top_risk_schools: (school || proposals.length > 0) ? [{
+                            pseudocode: school?.pseudocode || proposals[0]?.school_pseudocode || 'N/A',
+                            school_name: proposals[0]?.school_name || (school?.pseudocode ? `School ${school.pseudocode}` : 'Your School'),
+                            risk_score: Number(school?.risk_score ?? proposals[0]?.risk_score ?? 0),
+                            ptr: school?.ptr ?? 'N/A',
+                        }] : [],
+                    });
+
+                    const localAlerts = [];
+                    if (school && Number(school.risk_score ?? 0) >= 70) {
+                        localAlerts.push({
+                            type: 'CRITICAL',
+                            code: 'SCHOOL_HIGH_RISK',
+                            message: `School ${school.pseudocode} has a high baseline risk score (${Number(school.risk_score).toFixed(1)}).`,
+                        });
+                    }
+                    const flaggedCount = proposals.filter((p) => p.verdict === 'Flag' || p.verdict === 'Reject').length;
+                    if (flaggedCount > 0) {
+                        localAlerts.push({
+                            type: 'WARNING',
+                            code: 'PROPOSAL_ATTENTION',
+                            message: `${flaggedCount} of your submitted proposal(s) received Flag or Reject verdicts requiring review.`,
+                        });
+                    }
+                    setAlerts({ alerts: localAlerts });
                 } else {
-                    // For admins: fetch full dashboard
-                    dashboardRes = await api.get('/dashboard').catch(() => ({ data: { summary: {}, results: [] } }));
+                    const [dashboardRes, alertsRes] = await Promise.all([
+                        api.get('/dashboard'),
+                        api.get('/planning/alerts'),
+                    ]);
+                    setStats(dashboardRes.data);
+                    setAlerts(alertsRes.data || { alerts: [] });
                 }
-                
-                const alertsRes = await api.get('/planning/alerts').catch(() => ({ data: { alerts: [] } }));
-                
-                setStats(dashboardRes.data);
-                setAlerts(alertsRes.data);
+                setError(null);
             } catch (err) {
-                console.error("Dashboard intel failure", err);
+                setError(err.response?.data?.detail || 'Failed to load dashboard overview.');
                 setStats(null);
                 setAlerts({ alerts: [] });
             } finally {
@@ -94,115 +120,153 @@ const Dashboard = () => {
             }
         };
         fetchData();
-    }, []);
+    }, [userRole]);
 
     const handleIssueClick = async (alert) => {
+        if (userRole !== 'admin') return;
         setIssueDrilldown({ loading: true, data: null, error: null });
         try {
-            const response = await api.get(`/planning/issue-schools/${alert.code}`);
+            const response = await api.get(`/planning/issue-schools/${encodeURIComponent(alert.code)}`);
             setIssueDrilldown({ loading: false, data: response.data, error: null });
         } catch (err) {
             setIssueDrilldown({
                 loading: false,
                 data: null,
-                error: err.response?.data?.detail || "Failed to load schools for this issue.",
+                error: err.response?.data?.detail || 'Failed to load schools for this issue.',
             });
         }
     };
 
-    if (loading) return (
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '60vh' }}>
-            <Activity className="animate-spin" size={32} color="var(--accent-blue)" />
-        </div>
-    );
-
-    const userRole = localStorage.getItem('role');
-    
-    return (
-        <div className="animate-fade-in">
-            <header style={{ marginBottom: '3rem' }}>
-                <h1 style={{ marginBottom: '0.25rem' }}>Overview</h1>
-                <p style={{ color: 'var(--text-muted)', fontSize: '1rem' }}>
-                    {userRole === 'principal' ? 'Your school intelligence and performance metrics.' : 'Active intelligence and systemic health metrics.'}
-                </p>
-            </header>
-
-            {/* Metrics Grid */}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '1.5rem', marginBottom: '3rem' }}>
-                <div className="glass-panel" style={{ padding: '1.5rem' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1rem' }}>
-                        <span style={{ color: 'var(--text-muted)', fontSize: '0.75rem', fontWeight: 600, textTransform: 'uppercase' }}>
-                            {userRole === 'principal' ? 'Your School' : 'Total Institutions'}
-                        </span>
-                        <School size={16} color="var(--accent-blue)" />
-                    </div>
-                    <div style={{ fontSize: '1.75rem', fontWeight: 800 }}>{stats?.summary?.total_schools || 0}</div>
-                    <div style={{ marginTop: '0.5rem', fontSize: '0.8rem', color: 'var(--success)', display: 'flex', alignItems: 'center', gap: '0.25rem' }}>
-                        <TrendingUp size={12} /> Live Sync
-                    </div>
-                </div>
-
-                <div className="glass-panel" style={{ padding: '1.5rem' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1rem' }}>
-                        <span style={{ color: 'var(--text-muted)', fontSize: '0.75rem', fontWeight: 600, textTransform: 'uppercase' }}>Systemic Risk</span>
-                        <Target size={16} color="var(--accent-purple)" />
-                    </div>
-                    <div style={{ fontSize: '1.75rem', fontWeight: 800 }}>{stats?.averages?.risk_score || 0}%</div>
-                    <div style={{ marginTop: '0.5rem', fontSize: '0.8rem', color: 'var(--text-muted)' }}>Average risk index</div>
-                </div>
-
-                <div className="glass-panel" style={{ padding: '1.5rem' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1rem' }}>
-                        <span style={{ color: 'var(--text-muted)', fontSize: '0.75rem', fontWeight: 600, textTransform: 'uppercase' }}>Proposals</span>
-                        <FileText size={16} color="var(--accent-indigo)" />
-                    </div>
-                    <div style={{ fontSize: '1.75rem', fontWeight: 800 }}>{stats?.summary?.total_proposals || 0}</div>
-                    <div style={{ marginTop: '0.5rem', fontSize: '0.8rem', color: 'var(--text-muted)' }}>Total submissions</div>
-                </div>
-
-                <div className="glass-panel" style={{ padding: '1.5rem' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1rem' }}>
-                        <span style={{ color: 'var(--text-muted)', fontSize: '0.75rem', fontWeight: 600, textTransform: 'uppercase' }}>AI Confidence</span>
-                        <CheckCircle size={16} color="var(--success)" />
-                    </div>
-                    <div style={{ fontSize: '1.75rem', fontWeight: 800 }}>{(stats?.averages?.confidence * 100 || 0).toFixed(1)}%</div>
-                    <div style={{ marginTop: '0.5rem', fontSize: '0.8rem', color: 'var(--text-muted)' }}>XGBoost reliability</div>
+    if (loading) {
+        return (
+            <div className="animate-fade-in">
+                <PageHeader
+                    eyebrow="Command Telemetry"
+                    title="Overview"
+                    subtitle={
+                        userRole === 'principal'
+                            ? 'Your school intelligence and performance metrics.'
+                            : 'Active intelligence and systemic health metrics.'
+                    }
+                />
+                <SkeletonKpiGrid count={4} />
+                <div className="split-grid">
+                    <SkeletonPanel height={260} />
+                    <SkeletonPanel height={260} />
                 </div>
             </div>
+        );
+    }
 
-            {/* Alert & Priority Feed */}
-            <div style={{ display: 'grid', gridTemplateColumns: '1.5fr 1fr', gap: '2rem' }}>
+    const alertList = alerts?.alerts || [];
+    const topRiskSchools = stats?.top_risk_schools || [];
+    const avgRisk = Number(stats?.averages?.risk_score ?? 0);
+
+    return (
+        <div className="animate-fade-in">
+            <PageHeader
+                eyebrow={userRole === 'principal' ? 'School Command' : 'Statewide Governance Telemetry'}
+                title="Overview"
+                subtitle={
+                    userRole === 'principal'
+                        ? 'Your school infrastructure baseline, proposal verdicts, and compliance alerts.'
+                        : 'Live systemic risk telemetry, UDISE+ anomalies, and underwriting metrics.'
+                }
+                actions={
+                    <span className="badge badge-success">
+                        <TrendingUp size={12} /> Live UDISE+ Sync
+                    </span>
+                }
+            />
+
+            {error && <StatusBanner type="error" message={error} onDismiss={() => setError(null)} />}
+
+            <div className="kpi-grid kpi-grid-4">
+                <KpiCard
+                    label={userRole === 'principal' ? 'Registered School' : 'Total Institutions'}
+                    value={(stats?.summary?.total_schools ?? 0).toLocaleString()}
+                    icon={<School size={16} />}
+                    meta={
+                        <span style={{ color: 'var(--status-approved)', display: 'inline-flex', alignItems: 'center', gap: '4px', fontWeight: 600 }}>
+                            <TrendingUp size={12} /> Synchronized
+                        </span>
+                    }
+                />
+
+                <KpiCard
+                    label="Systemic Risk"
+                    value={avgRisk.toFixed(1)}
+                    tone={avgRisk >= 70 ? 'danger' : avgRisk >= 35 ? 'warning' : 'default'}
+                    icon={<Target size={16} />}
+                    meta="Average risk index (0–100)"
+                />
+
+                <KpiCard
+                    label="Proposals"
+                    value={(stats?.summary?.total_proposals ?? 0).toLocaleString()}
+                    icon={<FileText size={16} />}
+                    meta={`${stats?.summary?.validated ?? 0} AI-audited submissions`}
+                />
+
+                <KpiCard
+                    label="AI Confidence"
+                    value={`${(Number(stats?.averages?.confidence ?? 0) * 100).toFixed(1)}%`}
+                    tone="success"
+                    icon={<CheckCircle size={16} />}
+                    meta="Mean validator certainty"
+                />
+            </div>
+
+            <div className="split-grid">
                 <div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '1.5rem' }}>
-                        <Bell size={20} color="var(--accent-purple)" />
-                        <h2 style={{ fontSize: '1.25rem', fontWeight: 700, margin: 0 }}>Active Alerts</h2>
+                    <div className="section-header">
+                        <div className="section-header-title">
+                            <Bell size={18} color="var(--accent-purple)" />
+                            <h2>Active Alerts</h2>
+                        </div>
+                        {alertList.length > 0 && (
+                            <span className="badge badge-neutral">{alertList.length} active</span>
+                        )}
                     </div>
-                    
-                    <div className="glass-panel" style={{ padding: '0.5rem' }}>
-                        {alerts?.alerts?.length === 0 ? (
-                            <div style={{ padding: '3rem', textAlign: 'center', color: 'var(--text-muted)' }}>
-                                <ShieldAlert size={32} style={{ opacity: 0.2, marginBottom: '1rem' }} />
-                                <p>No critical anomalies detected in the system pulse.</p>
-                            </div>
+
+                    <div className="glass-panel" style={{ overflow: 'hidden' }}>
+                        {alertList.length === 0 ? (
+                            <EmptyState
+                                icon={<ShieldAlert size={24} />}
+                                title="No Critical Anomalies"
+                                description="All monitored UDISE+ indicators and active submissions are within expected norm bands."
+                            />
                         ) : (
-                            <div style={{ display: 'flex', flexDirection: 'column' }}>
-                                {alerts?.alerts?.map((alert, i) => (
-                                    <button key={i} className="alert-drilldown-row" onClick={() => handleIssueClick(alert)} style={{ 
-                                        padding: '1.25rem', 
-                                        borderBottom: i === alerts.alerts.length - 1 ? 'none' : '1px solid var(--border-light)',
-                                        display: 'flex',
-                                        gap: '1.25rem'
-                                    }}>
-                                        <div style={{ color: alert.type === 'CRITICAL' ? 'var(--danger)' : 'var(--warning)', marginTop: '0.25rem' }}>
-                                            <AlertTriangle size={24} />
+                            <div>
+                                {alertList.map((alert, i) => (
+                                    <button
+                                        type="button"
+                                        key={alert.code || i}
+                                        className="alert-drilldown-row"
+                                        onClick={() => handleIssueClick(alert)}
+                                        style={{ cursor: userRole === 'admin' ? 'pointer' : 'default' }}
+                                    >
+                                        <div
+                                            className={`kpi-icon-box ${alert.type === 'CRITICAL' ? 'tone-danger' : 'tone-warning'}`}
+                                            style={{ marginTop: '2px' }}
+                                        >
+                                            <AlertTriangle size={16} />
                                         </div>
-                                        <div>
-                                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '0.25rem' }}>
-                                                <span style={{ fontWeight: 700, fontSize: '0.9rem' }}>{alert.code}</span>
-                                                <span className={`badge ${alert.type === 'CRITICAL' ? 'badge-danger' : 'badge-warning'}`}>{alert.type}</span>
+                                        <div style={{ flex: 1, minWidth: 0 }}>
+                                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap', marginBottom: '0.3rem' }}>
+                                                <span style={{ fontWeight: 700, fontSize: '0.88rem', color: 'var(--text-primary)' }}>{alert.code}</span>
+                                                <span className={`badge ${alert.type === 'CRITICAL' ? 'badge-danger' : 'badge-warning'}`}>
+                                                    {alert.type}
+                                                </span>
                                             </div>
-                                            <p style={{ color: 'var(--text-secondary)', fontSize: '0.875rem', lineHeight: 1.5 }}>{alert.message}</p>
-                                            <div style={{ color: 'var(--accent-cyan)', fontSize: '0.75rem', fontWeight: 700 }}>View affected schools</div>
+                                            <p style={{ color: 'var(--text-secondary)', fontSize: '0.86rem', margin: 0, lineHeight: 1.55 }}>
+                                                {alert.message}
+                                            </p>
+                                            {userRole === 'admin' && (
+                                                <div style={{ marginTop: '0.45rem', color: 'var(--accent-cyan)', fontSize: '0.75rem', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
+                                                    Inspect affected schools <ChevronRight size={13} />
+                                                </div>
+                                            )}
                                         </div>
                                     </button>
                                 ))}
@@ -210,17 +274,16 @@ const Dashboard = () => {
                         )}
                     </div>
 
-                    {(issueDrilldown.loading || issueDrilldown.error || issueDrilldown.data) && (
+                    {userRole === 'admin' && (issueDrilldown.loading || issueDrilldown.error || issueDrilldown.data) && (
                         <div className="glass-panel issue-drilldown-panel">
                             {issueDrilldown.loading ? (
-                                <div className="issue-loading">
-                                    <Activity className="animate-spin" size={22} color="var(--accent-cyan)" />
-                                    Loading affected schools...
-                                </div>
+                                <SkeletonTable rows={3} cols={3} />
                             ) : issueDrilldown.error ? (
-                                <div className="inline-error">
-                                    <AlertTriangle size={18} /> {issueDrilldown.error}
-                                </div>
+                                <StatusBanner
+                                    type="error"
+                                    message={issueDrilldown.error}
+                                    onDismiss={() => setIssueDrilldown({ loading: false, data: null, error: null })}
+                                />
                             ) : (
                                 <>
                                     <div className="issue-drilldown-header">
@@ -229,22 +292,38 @@ const Dashboard = () => {
                                             <h3>{issueDrilldown.data.title}</h3>
                                             <p>{issueDrilldown.data.description}</p>
                                         </div>
-                                        <span className="badge badge-warning">{issueDrilldown.data.count} Schools</span>
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
+                                            <span className="badge badge-warning">{issueDrilldown.data.count} Schools</span>
+                                            <button
+                                                type="button"
+                                                className="icon-button"
+                                                aria-label="Close drilldown"
+                                                onClick={() => setIssueDrilldown({ loading: false, data: null, error: null })}
+                                            >
+                                                <XCircle size={17} />
+                                            </button>
+                                        </div>
                                     </div>
                                     <div className="issue-school-list">
-                                        {issueDrilldown.data.schools.map((school) => (
-                                            <div className="issue-school-row" key={school.pseudocode}>
-                                                <div className="school-identity">
-                                                    <span className="school-identity-name">{school.school_name}</span>
-                                                    <span className="school-identity-code">UDISE {school.pseudocode}</span>
-                                                </div>
-                                                <div className="issue-school-meta">
-                                                    <span>Risk {school.risk_score}</span>
-                                                    <span>PTR {school.ptr}</span>
-                                                    <span>{school.school_level}</span>
-                                                </div>
+                                        {(issueDrilldown.data.schools || []).length === 0 ? (
+                                            <div style={{ padding: '1rem', color: 'var(--text-muted)', fontSize: '0.86rem' }}>
+                                                No affected schools found.
                                             </div>
-                                        ))}
+                                        ) : (
+                                            (issueDrilldown.data.schools || []).map((school) => (
+                                                <div className="issue-school-row" key={school.pseudocode}>
+                                                    <div className="school-identity">
+                                                        <span className="school-identity-name">{school.school_name}</span>
+                                                        <span className="school-identity-code">UDISE {school.pseudocode}</span>
+                                                    </div>
+                                                    <div className="issue-school-meta tabular">
+                                                        <span>Risk {school.risk_score}</span>
+                                                        <span>PTR {school.ptr}</span>
+                                                        <span>{school.school_level}</span>
+                                                    </div>
+                                                </div>
+                                            ))
+                                        )}
                                     </div>
                                 </>
                             )}
@@ -253,31 +332,56 @@ const Dashboard = () => {
                 </div>
 
                 <div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '1.5rem' }}>
-                        <TrendingDown size={20} color="var(--danger)" />
-                        <h2 style={{ fontSize: '1.25rem', fontWeight: 700, margin: 0 }}>High Risk Targets</h2>
+                    <div className="section-header">
+                        <div className="section-header-title">
+                            <TrendingDown size={18} color="var(--status-rejected)" />
+                            <h2>High Risk Targets</h2>
+                        </div>
+                        {topRiskSchools.length > 0 && (
+                            <span className="badge badge-danger">Priority Watch</span>
+                        )}
                     </div>
-                    <div className="glass-panel" style={{ padding: '1rem' }}>
-                        {stats?.top_risk_schools?.map((s, i) => (
-                            <div key={i} style={{ 
-                                display: 'flex', 
-                                justifyContent: 'space-between', 
-                                alignItems: 'center', 
-                                padding: '1rem',
-                                borderBottom: i === stats.top_risk_schools.length - 1 ? 'none' : '1px solid var(--border-light)'
-                            }}>
-                                <div className="school-identity">
-                                    <span className="school-identity-name">{s.school_name || `School ${s.pseudocode}`}</span>
-                                    <span className="school-identity-code">UDISE {s.pseudocode}</span>
-                                </div>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
-                                    <div style={{ width: '100px', height: '4px', background: 'rgba(255,255,255,0.05)', borderRadius: '2px' }}>
-                                        <div style={{ width: `${s.risk_score}%`, height: '100%', background: 'var(--danger)' }} />
+
+                    <div className="glass-panel" style={{ overflow: 'hidden' }}>
+                        {topRiskSchools.length === 0 ? (
+                            <EmptyState
+                                icon={<School size={24} />}
+                                title="No Risk Targets Listed"
+                                description="No elevated-risk institutions were returned in this summary."
+                            />
+                        ) : (
+                            topRiskSchools.map((s, i) => {
+                                const score = Number(s.risk_score ?? 0);
+                                const widthPct = Math.min(100, Math.max(0, score));
+                                const toneColor = score >= 70 ? 'var(--status-rejected)' : score >= 35 ? 'var(--status-flagged)' : 'var(--accent-primary)';
+                                return (
+                                    <div
+                                        key={s.pseudocode || i}
+                                        style={{
+                                            display: 'flex',
+                                            justifyContent: 'space-between',
+                                            alignItems: 'center',
+                                            gap: '1rem',
+                                            padding: '0.95rem 1.25rem',
+                                            borderBottom: i === topRiskSchools.length - 1 ? 'none' : '1px solid var(--border-subtle)',
+                                        }}
+                                    >
+                                        <div className="school-identity">
+                                            <span className="school-identity-name">{s.school_name || `School ${s.pseudocode}`}</span>
+                                            <span className="school-identity-code">UDISE {s.pseudocode}</span>
+                                        </div>
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexShrink: 0 }}>
+                                            <div className="progress-track" style={{ width: '88px' }}>
+                                                <div className="progress-fill" style={{ width: `${widthPct}%`, background: toneColor }} />
+                                            </div>
+                                            <span className="tabular" style={{ fontWeight: 800, color: toneColor, fontSize: '0.86rem', minWidth: '38px', textAlign: 'right' }}>
+                                                {score.toFixed(1)}
+                                            </span>
+                                        </div>
                                     </div>
-                                    <span style={{ fontWeight: 700, color: 'var(--danger)', fontSize: '0.875rem' }}>{s.risk_score.toFixed(1)}</span>
-                                </div>
-                            </div>
-                        ))}
+                                );
+                            })
+                        )}
                     </div>
                 </div>
             </div>

@@ -1,48 +1,160 @@
 """
 app/api/routes/auth_routes.py
 ──────────────────────────────
-Authentication endpoints:
-  POST /auth/login              — returns JWT token
-  GET  /auth/me                 — current user profile
-  POST /auth/register           — admin creates a new principal account
-  POST /auth/register-principal — principal self-registration with UDISE
-  GET  /auth/users              — admin lists all users
-  PUT  /auth/users/{id}/toggle  — admin activates/deactivates user
+Authentication & user/school management endpoints.
 """
 
+import logging
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
-from datetime import datetime
-from typing import Optional
+from typing import Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.security import OAuth2PasswordRequestForm
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from app.database.db import get_db
-from app.database.models import User, School
 from app.api.auth.auth import (
-    hash_password, verify_password, create_token,
-    get_current_user, require_admin,
+    MAX_BCRYPT_BYTES,
+    create_token,
+    get_current_user,
+    hash_password,
+    require_admin,
+    verify_password,
 )
+from app.api.limiter import limiter
+from app.database.db import get_db
+from app.database.models import School, User
+from app.services.risk_service import compute_risk_score
+from app.utils.norms import compute_infra_gap, resolve_school_level, safe_float
 
+log = logging.getLogger(__name__)
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
 
-# ── Request/response models
+def _validate_password_value(v: str) -> str:
+    if len(v) < 6:
+        raise ValueError("Password must be at least 6 characters")
+    if len(v.encode("utf-8")) > MAX_BCRYPT_BYTES:
+        raise ValueError(f"Password must not exceed {MAX_BCRYPT_BYTES} bytes")
+    return v
+
+
+def _strip_non_empty(v: str, label: str, min_len: int = 1) -> str:
+    s = (v or "").strip()
+    if len(s) < min_len:
+        raise ValueError(f"{label} must be at least {min_len} character(s)")
+    return s
+
+
+# ── Request models
 class RegisterRequest(BaseModel):
-    username:         str
-    password:         str
-    full_name:        Optional[str] = None
-    school_pseudocode: Optional[str] = None   # required for principal role
-    role:             str = "principal"        # admin | principal
+    username:          str
+    password:          str
+    full_name:         Optional[str] = None
+    school_pseudocode: Optional[str] = None
+    role:              Literal["admin", "principal"] = "principal"
+
+    @field_validator("username")
+    @classmethod
+    def _clean_username(cls, v: str) -> str:
+        return _strip_non_empty(v, "Username", 3)
+
+    @field_validator("password")
+    @classmethod
+    def _check_password(cls, v: str) -> str:
+        return _validate_password_value(v)
+
+    @field_validator("full_name", "school_pseudocode")
+    @classmethod
+    def _strip_opt(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        s = v.strip()
+        return s or None
 
 
 class ChangePasswordRequest(BaseModel):
     current_password: str
     new_password:     str
+
+    @field_validator("new_password")
+    @classmethod
+    def _check_new_pw(cls, v: str) -> str:
+        return _validate_password_value(v)
+
+
+class RegisterPrincipalRequest(BaseModel):
+    full_name:         str
+    school_pseudocode: str
+    username:          str
+    password:          str
+
+    @field_validator("full_name")
+    @classmethod
+    def _clean_full_name(cls, v: str) -> str:
+        return _strip_non_empty(v, "Full name", 1)
+
+    @field_validator("school_pseudocode")
+    @classmethod
+    def _clean_udise(cls, v: str) -> str:
+        return _strip_non_empty(v, "School UDISE code", 1)
+
+    @field_validator("username")
+    @classmethod
+    def _clean_username(cls, v: str) -> str:
+        return _strip_non_empty(v, "Username", 3)
+
+    @field_validator("password")
+    @classmethod
+    def _check_password(cls, v: str) -> str:
+        return _validate_password_value(v)
+
+
+class UpdateUserRequest(BaseModel):
+    full_name: Optional[str] = None
+    username:  Optional[str] = None
+
+    @field_validator("username")
+    @classmethod
+    def _clean_username(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        return _strip_non_empty(v, "Username", 3)
+
+    @field_validator("full_name")
+    @classmethod
+    def _clean_full_name(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        s = v.strip()
+        return s or None
+
+
+class SchoolUpdateRequest(BaseModel):
+    school_level:      Optional[Literal["primary", "upper_primary", "secondary", "composite"]] = None
+    total_students:    Optional[float] = Field(None, ge=0)
+    total_boys:        Optional[float] = Field(None, ge=0)
+    total_girls:       Optional[float] = Field(None, ge=0)
+    total_tch:         Optional[float] = Field(None, ge=1)
+    regular:           Optional[float] = Field(None, ge=0)
+    contract:          Optional[float] = Field(None, ge=0)
+    classrooms_total:  Optional[float] = Field(None, ge=1)
+    classrooms_pucca:  Optional[float] = Field(None, ge=0)
+    classrooms_good:   Optional[float] = Field(None, ge=0)
+    has_girls_toilet:  Optional[int]   = Field(None, ge=0, le=1)
+    has_boys_toilet:   Optional[int]   = Field(None, ge=0, le=1)
+    has_ramp:          Optional[int]   = Field(None, ge=0, le=1)
+    has_library:       Optional[int]   = Field(None, ge=0, le=1)
+    has_playground:    Optional[int]   = Field(None, ge=0, le=1)
+    has_electricity:   Optional[int]   = Field(None, ge=0, le=1)
+    has_internet:      Optional[int]   = Field(None, ge=0, le=1)
+    has_handwash:      Optional[int]   = Field(None, ge=0, le=1)
+    has_boundary_wall: Optional[int]   = Field(None, ge=0, le=1)
+    has_comp_lab:      Optional[int]   = Field(None, ge=0, le=1)
 
 
 # ─────────────────────────────────────────────────────────────
@@ -50,11 +162,14 @@ class ChangePasswordRequest(BaseModel):
 # ─────────────────────────────────────────────────────────────
 
 @router.post("/login")
+@limiter.limit("10/minute")
 def login(
+    request: Request,
     form: OAuth2PasswordRequestForm = Depends(),
     db:   Session = Depends(get_db),
 ):
-    user = db.query(User).filter(User.username == form.username).first()
+    username = (form.username or "").strip()
+    user = db.query(User).filter(User.username == username).first()
 
     if not user or not verify_password(form.password, user.hashed_password):
         raise HTTPException(
@@ -68,8 +183,7 @@ def login(
             detail="Account is deactivated. Contact administrator.",
         )
 
-    # Update last login
-    user.last_login = datetime.utcnow()
+    user.last_login = datetime.now(timezone.utc)
     db.commit()
 
     token = create_token({
@@ -107,21 +221,20 @@ def get_profile(
         "last_login":        current_user.last_login.isoformat() if current_user.last_login else None,
     }
 
-    # For principals — attach their school baseline
     if current_user.role == "principal" and current_user.school_pseudocode:
         school = db.query(School).filter(
             School.pseudocode == current_user.school_pseudocode
         ).first()
         if school:
             result["school"] = {
-                "pseudocode":        school.pseudocode,
-                "school_level":      school.school_level,
-                "total_students":    school.total_students,
-                "total_tch":         school.total_tch,
-                "ptr":               school.ptr,
-                "risk_score":        school.risk_score,
-                "risk_level":        school.risk_level,
-                "infrastructure_gap":school.infrastructure_gap,
+                "pseudocode":         school.pseudocode,
+                "school_level":       school.school_level,
+                "total_students":     school.total_students,
+                "total_tch":          school.total_tch,
+                "ptr":                school.ptr,
+                "risk_score":         school.risk_score,
+                "risk_level":         school.risk_level,
+                "infrastructure_gap": school.infrastructure_gap,
             }
 
     return result
@@ -140,9 +253,6 @@ def change_password(
     if not verify_password(req.current_password, current_user.hashed_password):
         raise HTTPException(status_code=400, detail="Current password is incorrect")
 
-    if len(req.new_password) < 6:
-        raise HTTPException(status_code=400, detail="New password must be at least 6 characters")
-
     current_user.hashed_password = hash_password(req.new_password)
     db.commit()
     return {"message": "Password changed successfully"}
@@ -154,47 +264,41 @@ def change_password(
 
 @router.post("/register")
 def register_user(
-    req:        RegisterRequest,
-    admin:      User    = Depends(require_admin),
-    db:         Session = Depends(get_db),
+    req:   RegisterRequest,
+    admin: User    = Depends(require_admin),
+    db:    Session = Depends(get_db),
 ):
-    # Check username not taken
     if db.query(User).filter(User.username == req.username).first():
         raise HTTPException(status_code=400, detail=f"Username '{req.username}' already exists")
 
-    # Principal must have a school pseudocode
-    if req.role == "principal" and not req.school_pseudocode:
-        raise HTTPException(
-            status_code=400,
-            detail="school_pseudocode is required for principal role"
-        )
-
-    # Verify school exists for principals
-    if req.role == "principal" and req.school_pseudocode:
+    if req.role == "principal":
+        if not req.school_pseudocode:
+            raise HTTPException(
+                status_code=400,
+                detail="school_pseudocode is required for principal role",
+            )
         school = db.query(School).filter(School.pseudocode == req.school_pseudocode).first()
         if not school:
             raise HTTPException(
                 status_code=404,
-                detail=f"School '{req.school_pseudocode}' not found in database"
+                detail=f"School '{req.school_pseudocode}' not found in database",
             )
 
-    if req.role not in ("admin", "principal"):
-        raise HTTPException(status_code=400, detail="Role must be 'admin' or 'principal'")
-
-    if len(req.password) < 6:
-        raise HTTPException(status_code=400, detail="Password must be at least 6 characters")
-
     user = User(
-        username          = req.username,
-        hashed_password   = hash_password(req.password),
-        role              = req.role,
-        full_name         = req.full_name,
-        school_pseudocode = req.school_pseudocode,
-        is_active         = True,
+        username=req.username,
+        hashed_password=hash_password(req.password),
+        role=req.role,
+        full_name=req.full_name,
+        school_pseudocode=req.school_pseudocode if req.role == "principal" else None,
+        is_active=True,
     )
-    db.add(user)
-    db.commit()
-    db.refresh(user)
+    try:
+        db.add(user)
+        db.commit()
+        db.refresh(user)
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=f"Username '{req.username}' already exists")
 
     return {
         "message":           "User created successfully",
@@ -209,62 +313,57 @@ def register_user(
 # PRINCIPAL SELF-REGISTRATION
 # ─────────────────────────────────────────────────────────────
 
-class RegisterPrincipalRequest(BaseModel):
-    full_name:         str
-    school_pseudocode: str
-    username:          str
-    password:          str
-
-
 @router.post("/register-principal")
+@limiter.limit("5/hour")
 def register_principal(
+    request: Request,
     req: RegisterPrincipalRequest,
     db:  Session = Depends(get_db),
 ):
     """
-    Self-service principal registration endpoint.
-    No admin approval required — creates principal account directly.
-    Principal UDISE code will be locked after registration.
+    Self-service principal registration for an unclaimed school.
+    Rejects if an active principal already exists for that school UDISE code.
     """
-    
-    # Validate inputs
-    if not req.full_name or not req.full_name.strip():
-        raise HTTPException(status_code=400, detail="Full name is required")
-    
-    if not req.school_pseudocode or not req.school_pseudocode.strip():
-        raise HTTPException(status_code=400, detail="School UDISE code is required")
-    
-    if not req.username or not req.username.strip():
-        raise HTTPException(status_code=400, detail="Username is required")
-    
-    if len(req.password) < 6:
-        raise HTTPException(status_code=400, detail="Password must be at least 6 characters")
-    
-    # Check username not taken
     if db.query(User).filter(User.username == req.username).first():
         raise HTTPException(status_code=400, detail=f"Username '{req.username}' already exists")
-    
-    # Verify school exists
+
     school = db.query(School).filter(School.pseudocode == req.school_pseudocode).first()
     if not school:
         raise HTTPException(
             status_code=404,
-            detail=f"School UDISE '{req.school_pseudocode}' not found in database. Please verify your UDISE code."
+            detail=f"School UDISE '{req.school_pseudocode}' not found in database. Please verify your UDISE code.",
         )
-    
-    # Create principal user
+
+    existing_principal = db.query(User).filter(
+        User.school_pseudocode == req.school_pseudocode,
+        User.role == "principal",
+        User.is_active == True,
+    ).first()
+    if existing_principal:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"An active principal account already exists for school '{req.school_pseudocode}'. "
+                f"Contact an administrator to manage access."
+            ),
+        )
+
     user = User(
-        username          = req.username,
-        hashed_password   = hash_password(req.password),
-        role              = "principal",
-        full_name         = req.full_name,
-        school_pseudocode = req.school_pseudocode,
-        is_active         = True,
+        username=req.username,
+        hashed_password=hash_password(req.password),
+        role="principal",
+        full_name=req.full_name,
+        school_pseudocode=req.school_pseudocode,
+        is_active=True,
     )
-    db.add(user)
-    db.commit()
-    db.refresh(user)
-    
+    try:
+        db.add(user)
+        db.commit()
+        db.refresh(user)
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=400, detail="Could not create principal account")
+
     return {
         "message":           "Principal account created successfully. Your UDISE is now locked.",
         "id":                user.id,
@@ -276,15 +375,17 @@ def register_principal(
 
 
 # ─────────────────────────────────────────────────────────────
-# ADMIN — LIST ALL USERS
+# ADMIN — LIST / MANAGE USERS
 # ─────────────────────────────────────────────────────────────
 
 @router.get("/users")
 def list_users(
-    admin: User    = Depends(require_admin),
-    db:    Session = Depends(get_db),
+    limit:  int  = Query(500, ge=1, le=1000),
+    offset: int  = Query(0, ge=0),
+    admin:  User = Depends(require_admin),
+    db:     Session = Depends(get_db),
 ):
-    users = db.query(User).all()
+    users = db.query(User).order_by(User.id.asc()).offset(offset).limit(limit).all()
     return [
         {
             "id":                u.id,
@@ -294,14 +395,11 @@ def list_users(
             "school_pseudocode": u.school_pseudocode,
             "is_active":         u.is_active,
             "last_login":        u.last_login.isoformat() if u.last_login else None,
+            "created_at":        u.created_at.isoformat() if u.created_at else None,
         }
         for u in users
     ]
 
-
-# ─────────────────────────────────────────────────────────────
-# ADMIN — TOGGLE USER ACTIVE STATUS
-# ─────────────────────────────────────────────────────────────
 
 @router.put("/users/{user_id}/toggle")
 def toggle_user(
@@ -313,7 +411,7 @@ def toggle_user(
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
 
-    if user.username == admin.username:
+    if user.id == admin.id:
         raise HTTPException(status_code=400, detail="Cannot deactivate your own account")
 
     user.is_active = not user.is_active
@@ -326,10 +424,6 @@ def toggle_user(
     }
 
 
-# ─────────────────────────────────────────────────────────────
-# ADMIN — GET SPECIFIC USER BY ID
-# ─────────────────────────────────────────────────────────────
-
 @router.get("/users/{user_id}")
 def get_user(
     user_id: int,
@@ -339,7 +433,7 @@ def get_user(
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
-    
+
     result = {
         "id":                user.id,
         "username":          user.username,
@@ -349,30 +443,25 @@ def get_user(
         "is_active":         user.is_active,
         "created_at":        user.created_at.isoformat() if user.created_at else None,
     }
-    
-    # Attach school details if principal
+
     if user.role == "principal" and user.school_pseudocode:
         school = db.query(School).filter(
             School.pseudocode == user.school_pseudocode
         ).first()
         if school:
             result["school"] = {
-                "pseudocode":        school.pseudocode,
-                "school_level":      school.school_level,
-                "total_students":    school.total_students,
-                "total_tch":         school.total_tch,
-                "ptr":               school.ptr,
-                "risk_score":        school.risk_score,
-                "risk_level":        school.risk_level,
-                "infrastructure_gap":school.infrastructure_gap,
+                "pseudocode":         school.pseudocode,
+                "school_level":       school.school_level,
+                "total_students":     school.total_students,
+                "total_tch":          school.total_tch,
+                "ptr":                school.ptr,
+                "risk_score":         school.risk_score,
+                "risk_level":         school.risk_level,
+                "infrastructure_gap": school.infrastructure_gap,
             }
-    
+
     return result
 
-
-# ─────────────────────────────────────────────────────────────
-# ADMIN — GET PRINCIPAL BY UDISE
-# ─────────────────────────────────────────────────────────────
 
 @router.get("/users/udise/{udise}")
 def get_principal_by_udise(
@@ -380,47 +469,39 @@ def get_principal_by_udise(
     admin: User    = Depends(require_admin),
     db:    Session = Depends(get_db),
 ):
+    clean_udise = udise.strip()
     user = db.query(User).filter(
-        User.school_pseudocode == udise,
-        User.role == "principal"
+        User.school_pseudocode == clean_udise,
+        User.role == "principal",
     ).first()
-    
+
     if not user:
-        raise HTTPException(status_code=404, detail=f"Principal with UDISE '{udise}' not found")
-    
+        raise HTTPException(status_code=404, detail=f"Principal with UDISE '{clean_udise}' not found")
+
     result = {
         "id":                user.id,
         "username":          user.username,
+        "role":              user.role,
         "full_name":         user.full_name,
         "school_pseudocode": user.school_pseudocode,
         "is_active":         user.is_active,
         "created_at":        user.created_at.isoformat() if user.created_at else None,
     }
-    
-    # Attach school details
-    school = db.query(School).filter(School.pseudocode == udise).first()
+
+    school = db.query(School).filter(School.pseudocode == clean_udise).first()
     if school:
         result["school"] = {
-            "pseudocode":        school.pseudocode,
-            "school_level":      school.school_level,
-            "total_students":    school.total_students,
-            "total_tch":         school.total_tch,
-            "ptr":               school.ptr,
-            "risk_score":        school.risk_score,
-            "risk_level":        school.risk_level,
-            "infrastructure_gap":school.infrastructure_gap,
+            "pseudocode":         school.pseudocode,
+            "school_level":       school.school_level,
+            "total_students":     school.total_students,
+            "total_tch":          school.total_tch,
+            "ptr":                school.ptr,
+            "risk_score":         school.risk_score,
+            "risk_level":         school.risk_level,
+            "infrastructure_gap": school.infrastructure_gap,
         }
-    
+
     return result
-
-
-# ─────────────────────────────────────────────────────────────
-# ADMIN — UPDATE USER DETAILS
-# ─────────────────────────────────────────────────────────────
-
-class UpdateUserRequest(BaseModel):
-    full_name: Optional[str] = None
-    username: Optional[str] = None
 
 
 @router.put("/users/{user_id}")
@@ -433,31 +514,25 @@ def update_user(
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
-    
-    # Update full_name
+
     if req.full_name is not None:
         user.full_name = req.full_name
-    
-    # Update username (check for duplicates)
+
     if req.username is not None and req.username != user.username:
         if db.query(User).filter(User.username == req.username).first():
             raise HTTPException(status_code=400, detail=f"Username '{req.username}' already exists")
         user.username = req.username
-    
+
     db.commit()
     db.refresh(user)
-    
+
     return {
-        "message": "User updated successfully",
-        "id":      user.id,
-        "username": user.username,
+        "message":   "User updated successfully",
+        "id":        user.id,
+        "username":  user.username,
         "full_name": user.full_name,
     }
 
-
-# ─────────────────────────────────────────────────────────────
-# ADMIN — DELETE USER
-# ─────────────────────────────────────────────────────────────
 
 @router.delete("/users/{user_id}")
 def delete_user(
@@ -468,14 +543,14 @@ def delete_user(
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
-    
-    if user.username == admin.username:
+
+    if user.id == admin.id:
         raise HTTPException(status_code=400, detail="Cannot delete your own account")
-    
+
     username = user.username
     db.delete(user)
     db.commit()
-    
+
     return {"message": f"User '{username}' deleted successfully"}
 
 
@@ -483,37 +558,24 @@ def delete_user(
 # SCHOOL MANAGEMENT ENDPOINTS
 # ─────────────────────────────────────────────────────────────
 
-class SchoolUpdateRequest(BaseModel):
-    school_level: Optional[str] = None
-    total_students: Optional[float] = None
-    total_boys: Optional[float] = None
-    total_girls: Optional[float] = None
-    total_tch: Optional[float] = None
-    classrooms_total: Optional[float] = None
-    has_girls_toilet: Optional[int] = None
-    has_boys_toilet: Optional[int] = None
-    has_library: Optional[int] = None
-    has_playground: Optional[int] = None
-    has_electricity: Optional[int] = None
-    has_internet: Optional[int] = None
-
-
 @router.get("/schools")
 def list_schools(
-    admin: User    = Depends(require_admin),
-    db:    Session = Depends(get_db),
+    limit:  int  = Query(100, ge=1, le=500),
+    offset: int  = Query(0, ge=0),
+    admin:  User = Depends(require_admin),
+    db:     Session = Depends(get_db),
 ):
-    schools = db.query(School).all()
+    schools = db.query(School).order_by(School.id.asc()).offset(offset).limit(limit).all()
     return [
         {
-            "pseudocode":        s.pseudocode,
-            "school_level":      s.school_level,
-            "total_students":    s.total_students,
-            "total_tch":         s.total_tch,
-            "ptr":               s.ptr,
-            "risk_score":        s.risk_score,
-            "risk_level":        s.risk_level,
-            "infrastructure_gap":s.infrastructure_gap,
+            "pseudocode":         s.pseudocode,
+            "school_level":       s.school_level,
+            "total_students":     s.total_students,
+            "total_tch":          s.total_tch,
+            "ptr":                s.ptr,
+            "risk_score":         s.risk_score,
+            "risk_level":         s.risk_level,
+            "infrastructure_gap": s.infrastructure_gap,
         }
         for s in schools
     ]
@@ -528,29 +590,33 @@ def get_school(
     school = db.query(School).filter(School.pseudocode == pseudocode).first()
     if not school:
         raise HTTPException(status_code=404, detail=f"School with UDISE '{pseudocode}' not found")
-    
+
     return {
-        "pseudocode":        school.pseudocode,
-        "school_level":      school.school_level,
-        "total_students":    school.total_students,
-        "total_boys":        school.total_boys,
-        "total_girls":       school.total_girls,
-        "total_tch":         school.total_tch,
-        "regular":           school.regular,
-        "contract":          school.contract,
-        "classrooms_total":  school.classrooms_total,
-        "classrooms_pucca":  school.classrooms_pucca,
-        "classrooms_good":   school.classrooms_good,
-        "has_girls_toilet":  school.has_girls_toilet,
-        "has_boys_toilet":   school.has_boys_toilet,
-        "has_library":       school.has_library,
-        "has_playground":    school.has_playground,
-        "has_electricity":   school.has_electricity,
-        "has_internet":      school.has_internet,
-        "ptr":               school.ptr,
-        "risk_score":        school.risk_score,
-        "risk_level":        school.risk_level,
-        "infrastructure_gap":school.infrastructure_gap,
+        "pseudocode":         school.pseudocode,
+        "school_level":       school.school_level,
+        "total_students":     school.total_students,
+        "total_boys":         school.total_boys,
+        "total_girls":        school.total_girls,
+        "total_tch":          school.total_tch,
+        "regular":            school.regular,
+        "contract":           school.contract,
+        "classrooms_total":   school.classrooms_total,
+        "classrooms_pucca":   school.classrooms_pucca,
+        "classrooms_good":    school.classrooms_good,
+        "has_girls_toilet":   school.has_girls_toilet,
+        "has_boys_toilet":    school.has_boys_toilet,
+        "has_ramp":           school.has_ramp,
+        "has_library":        school.has_library,
+        "has_playground":     school.has_playground,
+        "has_electricity":    school.has_electricity,
+        "has_internet":       school.has_internet,
+        "has_handwash":       school.has_handwash,
+        "has_boundary_wall":  school.has_boundary_wall,
+        "has_comp_lab":       school.has_comp_lab,
+        "ptr":                school.ptr,
+        "risk_score":         school.risk_score,
+        "risk_level":         school.risk_level,
+        "infrastructure_gap": school.infrastructure_gap,
     }
 
 
@@ -564,19 +630,48 @@ def update_school(
     school = db.query(School).filter(School.pseudocode == pseudocode).first()
     if not school:
         raise HTTPException(status_code=404, detail=f"School with UDISE '{pseudocode}' not found")
-    
-    # Update all provided fields
-    for field, value in req.dict(exclude_unset=True).items():
+
+    for field, value in req.model_dump(exclude_unset=True).items():
         if value is not None:
             setattr(school, field, value)
-    
+
+    # Recompute derived school metrics so analytics stay consistent
+    school_dict = {
+        "pseudocode":        school.pseudocode,
+        "school_level":      school.school_level,
+        "total_students":    safe_float(school.total_students, 0.0),
+        "total_tch":         max(safe_float(school.total_tch, 1.0), 1.0),
+        "classrooms_total":  max(safe_float(school.classrooms_total, 1.0), 1.0),
+        "classrooms_good":   safe_float(school.classrooms_good, 0.0),
+        "has_girls_toilet":  school.has_girls_toilet,
+        "has_boys_toilet":   school.has_boys_toilet,
+        "has_ramp":          school.has_ramp,
+        "has_library":       school.has_library,
+        "has_electricity":   school.has_electricity,
+        "has_internet":      school.has_internet,
+        "has_handwash":      school.has_handwash,
+        "has_boundary_wall": school.has_boundary_wall,
+    }
+    _, _ = resolve_school_level(school.school_level, school_dict["total_students"])
+    school.ptr = round(school_dict["total_students"] / school_dict["total_tch"], 2)
+    school.infrastructure_gap = float(compute_infra_gap(school_dict))
+    school_dict["infrastructure_gap"] = school.infrastructure_gap
+    risk = compute_risk_score(school_dict, {"intervention_type": "New_Classrooms"})
+    school.risk_score = risk["risk_score"]
+    school.risk_level = risk["risk_level"]
+
     db.commit()
     db.refresh(school)
-    
+
     return {
-        "message": "School updated successfully",
-        "pseudocode": school.pseudocode,
-        "school_level": school.school_level,
-        "total_students": school.total_students,
-        "total_tch": school.total_tch,
+        "message":            "School updated successfully",
+        "pseudocode":         school.pseudocode,
+        "school_level":       school.school_level,
+        "total_students":     school.total_students,
+        "total_tch":          school.total_tch,
+        "classrooms_total":   school.classrooms_total,
+        "ptr":                school.ptr,
+        "infrastructure_gap": school.infrastructure_gap,
+        "risk_score":         school.risk_score,
+        "risk_level":         school.risk_level,
     }

@@ -150,8 +150,13 @@ def train_forecaster(df: pd.DataFrame) -> dict:
     # then at inference time use it to project "if X classrooms added → Y students".
     y = df["total_students"].values.astype(float)
 
-    # Remove total_students from features to avoid target leakage
-    feature_cols_no_target = [c for c in FEATURE_COLUMNS if c != "total_students"]
+    # Exclude student-count-derived features to prevent target leakage
+    _LEAK_COLS = {
+        "total_students", "total_boys", "total_girls",
+        "students_per_classroom", "ptr", "ptr_violation_severity",
+        "eligible_grant_norm",
+    }
+    feature_cols_no_target = [c for c in FEATURE_COLUMNS if c not in _LEAK_COLS]
     X_notarget = X[feature_cols_no_target]
 
     X_train, X_test, y_train, y_test = train_test_split(
@@ -256,13 +261,13 @@ def _version_artifacts():
     Directory: app/models/artifacts/versions/YYYYMMDD_HHMMSS/
     """
     import shutil
-    from datetime import datetime
+    from datetime import datetime, timezone
     versions_dir = ARTIFACTS_DIR / "versions"
     versions_dir.mkdir(exist_ok=True)
 
-    ts = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
+    ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     version_path = versions_dir / ts
-    version_path.mkdir()
+    version_path.mkdir(exist_ok=True)
 
     for artifact in ARTIFACTS_DIR.glob("*.joblib"):
         shutil.copy2(artifact, version_path / artifact.name)
@@ -294,9 +299,15 @@ def rollback_to(version_ts: str) -> bool:
     version_ts: timestamp string like "20240415_143022"
     Returns True on success.
     """
+    import re
     import shutil
-    version_path = ARTIFACTS_DIR / "versions" / version_ts
-    if not version_path.exists():
+
+    if not re.fullmatch(r"\d{8}_\d{6}", str(version_ts)):
+        raise ValueError(f"Invalid version format: {version_ts}")
+
+    versions_dir = (ARTIFACTS_DIR / "versions").resolve()
+    version_path = (versions_dir / version_ts).resolve()
+    if not version_path.is_relative_to(versions_dir) or not version_path.exists():
         raise FileNotFoundError(f"Version {version_ts} not found")
 
     for artifact in version_path.glob("*.joblib"):

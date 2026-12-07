@@ -1,25 +1,34 @@
 """
 app/services/validation_service.py
 ───────────────────────────────────
-CRITICAL FIX: Always use the feature list that the model was TRAINED on.
-Never hardcode FEATURE_COLUMNS — load from feature_names.joblib instead.
-This makes the system immune to feature count mismatches.
+Always uses the feature list that the model was TRAINED on (feature_names.joblib)
+and keeps ML inference, rule checks, confidence calibration, and explanations aligned.
 """
-import sys, logging
+import logging
+import sys
 from pathlib import Path
 import joblib
 import numpy as np
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from config import MODEL_VALIDATOR, MODEL_ANOMALY, MODEL_LABEL_ENC, MODEL_FEATURES
+from config import MODEL_ANOMALY, MODEL_FEATURES, MODEL_LABEL_ENC, MODEL_VALIDATOR
+from app.services.ai_service import explain_decision, generate_rule_based_explanation
 from app.utils.feature_builder import build_features_from_row
 from app.utils.rule_engine import validate as rule_validate
-from app.services.ai_service import explain_decision, generate_rule_based_explanation
 
 log = logging.getLogger(__name__)
 _clf = _iso = _le = None
-_model_feature_cols = None   # ← loaded from .joblib, not hardcoded
+_model_feature_cols = None
+
+
+def reset_models() -> None:
+    """Invalidate cached validation models so updated/rolled-back artifacts reload."""
+    global _clf, _iso, _le, _model_feature_cols
+    _clf = None
+    _iso = None
+    _le = None
+    _model_feature_cols = None
 
 
 def _load_models():
@@ -34,13 +43,11 @@ def _load_models():
         _iso = joblib.load(MODEL_ANOMALY)
         _le  = joblib.load(MODEL_LABEL_ENC)
 
-        # Load the exact feature list the model was trained on
         if MODEL_FEATURES.exists():
             _model_feature_cols = joblib.load(MODEL_FEATURES)
             log.info(f"Model expects {len(_model_feature_cols)} features: {_model_feature_cols}")
         else:
-            # Fallback: infer from model's n_features_in_
-            n = getattr(_clf, "n_features_in_", 28)
+            n = getattr(_clf, "n_features_in_", 26)
             from app.utils.feature_builder import FEATURE_COLUMNS
             _model_feature_cols = FEATURE_COLUMNS[:n]
             log.warning(
@@ -51,11 +58,7 @@ def _load_models():
 
 
 def _build_model_input(combined: dict) -> pd.DataFrame:
-    """
-    Build feature DataFrame using EXACTLY the features the model was trained on.
-    Extra features are ignored. Missing features default to 0.
-    This is the single source of truth for inference input.
-    """
+    """Build feature DataFrame using EXACTLY the features the model was trained on."""
     features = build_features_from_row(combined)
     row = {col: features.get(col, 0.0) for col in _model_feature_cols}
     return pd.DataFrame([row], columns=_model_feature_cols)
@@ -63,7 +66,6 @@ def _build_model_input(combined: dict) -> pd.DataFrame:
 
 def validate_proposal(school: dict, proposal: dict, include_ai: bool = True) -> dict:
     _load_models()
-    boosted_confidence = 0.5  # safe default confidence
 
     # Step 1: Rule engine
     rule_result = rule_validate(school, proposal)
@@ -76,13 +78,12 @@ def validate_proposal(school: dict, proposal: dict, include_ai: bool = True) -> 
                 combined[k] = v
     combined["dynamic_fields"] = proposal.get("dynamic_fields", {}) or {}
 
-    X = _build_model_input(combined)  # DataFrame with correct column names
+    X = _build_model_input(combined)
 
     # Step 3: ML classifier
     ml_pred_encoded = _clf.predict(X)[0]
     ml_pred_label   = _le.inverse_transform([ml_pred_encoded])[0]
     ml_probas       = _clf.predict_proba(X)[0]
-    ml_confidence   = float(np.max(ml_probas))
     proba_dict      = {cls: round(float(p), 4) for cls, p in zip(_le.classes_, ml_probas)}
 
     # Step 4: Anomaly detection
@@ -90,19 +91,42 @@ def validate_proposal(school: dict, proposal: dict, include_ai: bool = True) -> 
     anomaly_score = float(_iso.decision_function(X)[0])
     is_anomaly    = bool(anomaly_pred == -1)
 
+    intervention = proposal.get("intervention_type", "New_Classrooms")
+
     # Step 5: Merge verdict
     final_verdict = _merge_verdict(
-        rule_result.verdict, ml_pred_label, ml_probas, _le.classes_,
-        is_anomaly, rule_result.violations
+        rule_result.verdict,
+        ml_pred_label,
+        ml_probas,
+        _le.classes_,
+        is_anomaly,
+        rule_result.violations,
+        intervention_type=intervention,
     )
 
     # Step 6: Feature importances (top 5)
     feature_importances = _get_top_features()
 
-    # Step 7: AI explanation — always returns a string
+    # Step 7: Calibrate confidence BEFORE generating explanation
+    boosted_confidence = _boost_confidence(
+        final_verdict=final_verdict,
+        ml_probas=ml_probas,
+        classes=_le.classes_,
+        rule_verdict=rule_result.verdict,
+        ml_verdict=ml_pred_label,
+        violations=rule_result.violations,
+        is_anomaly=is_anomaly,
+    )
+
+    # Step 8: AI / rule-based explanation
     violations_list = rule_result.to_dict()["violations"]
     ai_explanation = generate_rule_based_explanation(
-        final_verdict, boosted_confidence, violations_list, school, proposal
+        final_verdict,
+        boosted_confidence,
+        violations_list,
+        school,
+        proposal,
+        is_anomaly=is_anomaly,
     )
     if include_ai:
         try:
@@ -113,12 +137,6 @@ def validate_proposal(school: dict, proposal: dict, include_ai: bool = True) -> 
                 ai_explanation = ai_resp
         except Exception as e:
             log.warning(f"AI explanation failed: {e}")
-
-    # Boost confidence via rule agreement
-    boosted_confidence = _boost_confidence(
-        ml_confidence, rule_result.verdict, ml_pred_label,
-        rule_result.violations
-    )
 
     return {
         "verdict":             final_verdict,
@@ -137,68 +155,119 @@ def validate_proposal(school: dict, proposal: dict, include_ai: bool = True) -> 
     }
 
 
-def _merge_verdict(rule_verdict, ml_verdict, ml_probas, classes, is_anomaly, violations) -> str:
-    reject_idx  = list(classes).index("Reject") if "Reject" in classes else -1
-    flag_idx    = list(classes).index("Flag")   if "Flag"   in classes else -1
-    accept_idx  = list(classes).index("Accept") if "Accept" in classes else -1
+def _merge_verdict(
+    rule_verdict,
+    ml_verdict,
+    ml_probas,
+    classes,
+    is_anomaly,
+    violations,
+    intervention_type: str = "",
+) -> str:
+    reject_idx = list(classes).index("Reject") if "Reject" in classes else -1
+    flag_idx   = list(classes).index("Flag")   if "Flag"   in classes else -1
 
     reject_prob = float(ml_probas[reject_idx]) if reject_idx >= 0 else 0.0
-    flag_prob   = float(ml_probas[flag_idx])   if flag_idx  >= 0 else 0.0
+    flag_prob   = float(ml_probas[flag_idx])   if flag_idx   >= 0 else 0.0
 
     def get_sev(v):
-        if hasattr(v, "severity"):  return v.severity
-        if isinstance(v, dict):     return v.get("severity", "")
+        if hasattr(v, "severity"):
+            return v.severity
+        if isinstance(v, dict):
+            return v.get("severity", "")
         return ""
 
-    has_critical = any(get_sev(v) == "critical" for v in violations)
-    has_warnings = any(get_sev(v) == "warning"  for v in violations)
+    has_critical   = any(get_sev(v) == "critical"   for v in violations)
+    has_warnings   = any(get_sev(v) == "warning"    for v in violations)
+    has_supporting = any(get_sev(v) == "supporting" for v in violations)
     has_violations = has_critical or has_warnings
 
     # Rule engine is authoritative for Reject
-    if rule_verdict == "Reject":                        return "Reject"
-    # High ML Reject confidence + any violation → Reject
-    if reject_prob > 0.75 and has_violations:           return "Reject"
-    # Rule says Flag → Flag
-    if rule_verdict == "Flag":                          return "Flag"
-    # Anomaly ALWAYS flags — regardless of ML verdict (fix: was Accept+Accept only)
-    if is_anomaly:                                      return "Flag"
-    # ML Flag with reasonable confidence
-    if ml_verdict == "Flag" and flag_prob > 0.4:        return "Flag"
-    # Moderate Reject probability + violations
-    if reject_prob > 0.5 and has_violations:            return "Flag"
+    if rule_verdict == "Reject":
+        return "Reject"
+    if reject_prob > 0.75 and has_violations:
+        return "Reject"
+    if rule_verdict == "Flag":
+        return "Flag"
+    if is_anomaly:
+        return "Flag"
+
+    # Remedial interventions (or proposals with supporting evidence & zero rule violations)
+    # should not be overridden to Flag solely by baseline school-level ML flags.
+    if rule_verdict == "Accept" and not has_violations:
+        if has_supporting or intervention_type in ("Sanitation", "Repairs", "Lab", "Digital"):
+            return "Accept"
+
+    if ml_verdict == "Flag" and flag_prob > 0.4:
+        return "Flag"
+    if reject_prob > 0.5 and has_violations:
+        return "Flag"
     return "Accept"
 
 
-def _boost_confidence(ml_confidence: float, rule_verdict: str, ml_verdict: str,
-                      violations: list) -> float:
+def _boost_confidence(
+    final_verdict: str,
+    ml_probas,
+    classes,
+    rule_verdict: str,
+    ml_verdict: str,
+    violations: list,
+    is_anomaly: bool = False,
+) -> float:
     """
-    Boost confidence when rule engine and ML agree.
-    Rule-based boost: same verdict from both sources = higher confidence.
+    Calibrate confidence anchored to the final verdict rather than an unrelated ML class.
     """
     def get_sev(v):
-        if hasattr(v, "severity"): return v.severity
-        if isinstance(v, dict):    return v.get("severity", "")
+        if hasattr(v, "severity"):
+            return v.severity
+        if isinstance(v, dict):
+            return v.get("severity", "")
         return ""
 
-    critical_count = sum(1 for v in violations if get_sev(v) == "critical")
-    warning_count  = sum(1 for v in violations if get_sev(v) == "warning")
+    critical_count   = sum(1 for v in violations if get_sev(v) == "critical")
+    warning_count    = sum(1 for v in violations if get_sev(v) == "warning")
+    supporting_count = sum(1 for v in violations if get_sev(v) == "supporting")
 
-    boost = 0.0
-    # Rule + ML agree → boost
+    class_list = list(classes)
+    verdict_prob = (
+        float(ml_probas[class_list.index(final_verdict)])
+        if final_verdict in class_list
+        else float(np.max(ml_probas))
+    )
+
+    # Rule-driven Rejects have deterministic policy certainty
+    if final_verdict == "Reject" and rule_verdict == "Reject":
+        base = max(verdict_prob, 0.85)
+        conf = base + min(critical_count, 3) * 0.04
+        return round(min(max(conf, 0.50), 0.97), 4)
+
+    # Anomaly-driven Flag
+    if final_verdict == "Flag" and is_anomaly and rule_verdict != "Flag":
+        conf = max(verdict_prob, 0.72)
+        return round(min(max(conf, 0.50), 0.95), 4)
+
+    # Clean remedial Accept (rules passed with supporting evidence)
+    if final_verdict == "Accept" and rule_verdict == "Accept" and not is_anomaly:
+        if ml_verdict == "Accept":
+            conf = verdict_prob + 0.08 + (0.04 if supporting_count > 0 else 0.0)
+        elif supporting_count > 0:
+            conf = max(verdict_prob, 0.76) + 0.04
+        else:
+            conf = max(verdict_prob, 0.68)
+        return round(min(max(conf, 0.55), 0.97), 4)
+
+    conf = verdict_prob
     if rule_verdict == ml_verdict:
-        boost += 0.12
-    # Strong rule signal → boost
-    if critical_count >= 2:
-        boost += 0.08
-    elif critical_count == 1:
-        boost += 0.05
-    elif warning_count >= 2:
-        boost += 0.04
-    # No violations + no anomaly → boost accept confidence
-    if critical_count == 0 and warning_count == 0:
-        boost += 0.06
+        conf += 0.12
+    else:
+        conf -= 0.05
 
-    return min(ml_confidence + boost, 0.97)
+    if warning_count >= 2:
+        conf += 0.06
+    elif warning_count == 1:
+        conf += 0.03
+
+    return round(min(max(conf, 0.50), 0.97), 4)
 
 
 def _get_top_features() -> dict:

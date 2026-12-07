@@ -1,33 +1,56 @@
-import React, { useState, useEffect } from 'react';
-import { 
-    Cpu, 
-    Activity, 
-    Database, 
-    AlertCircle, 
-    PlayCircle, 
-    Clock, 
-    RotateCcw, 
-    ShieldAlert, 
+import React, { useState, useEffect, useRef } from 'react';
+import {
+    Activity,
+    PlayCircle,
+    RotateCcw,
+    ShieldAlert,
     Zap,
     History,
-    RefreshCw
+    RefreshCw,
 } from 'lucide-react';
 import api from '../api';
+import {
+    PageHeader,
+    KpiCard,
+    StatusBanner,
+    EmptyState,
+    SkeletonPanel,
+    ConfirmDialog,
+} from '../components/UiPrimitives';
+
+function formatVersionTimestamp(versionStr) {
+    if (!versionStr) return 'Unknown version';
+    const match = String(versionStr).match(/^(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})$/);
+    if (!match) return String(versionStr);
+    const [, y, m, d, hh, mm, ss] = match;
+    const dt = new Date(`${y}-${m}-${d}T${hh}:${mm}:${ss}Z`);
+    return Number.isNaN(dt.getTime()) ? String(versionStr) : dt.toLocaleString();
+}
 
 const AiControlPanel = () => {
     const [modelVersions, setModelVersions] = useState([]);
-    const [anomalies, setAnomalies] = useState(null);
+    const [stats, setStats] = useState(null);
     const [trainingStatus, setTrainingStatus] = useState(false);
     const [rollbackStatus, setRollbackStatus] = useState(null);
     const [loading, setLoading] = useState(true);
+    const [banner, setBanner] = useState(null);
+    const [confirmAction, setConfirmAction] = useState(null);
+    const pollRef = useRef(null);
 
     const fetchSystemData = async () => {
         setLoading(true);
         try {
-            const modelsRes = await api.get('/models/versions').catch(() => ({ data: { versions: [] } }));
-            setModelVersions(modelsRes.data.versions || []);
-            // Set default anomaly data - global stats are calculated on-demand
-            setAnomalies({ global_anomaly_fraction: 0, highest_density_anomaly_clusters: 0 });
+            const [modelsRes, statsRes] = await Promise.all([
+                api.get('/models/versions'),
+                api.get('/data/stats'),
+            ]);
+            setModelVersions(modelsRes.data?.versions || []);
+            setStats(statsRes.data || null);
+        } catch (err) {
+            setBanner({
+                type: 'error',
+                message: err.response?.data?.detail || 'Failed to load AI control panel data.',
+            });
         } finally {
             setLoading(false);
         }
@@ -35,148 +58,256 @@ const AiControlPanel = () => {
 
     useEffect(() => {
         fetchSystemData();
+        return () => {
+            if (pollRef.current) clearInterval(pollRef.current);
+        };
     }, []);
 
-    if (loading) return (
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '60vh' }}>
-            <Activity className="animate-spin" size={32} color="var(--accent-blue)" />
-        </div>
-    );
-
-    const triggerRetrain = async () => {
-        if (!window.confirm("Initialize full neuro-retraining pipeline?")) return;
+    const executeRetrain = async () => {
+        setConfirmAction(null);
         setTrainingStatus(true);
+        setBanner(null);
         try {
-            await api.post('/train');
-            await fetchSystemData();
+            await api.post('/data/retrain');
+            setBanner({ type: 'info', message: 'Retraining started in background. Monitoring progress...' });
+
+            if (pollRef.current) clearInterval(pollRef.current);
+            pollRef.current = setInterval(async () => {
+                try {
+                    const stRes = await api.get('/data/training-status');
+                    const st = stRes.data;
+                    if (st.status === 'completed' || st.status === 'complete') {
+                        clearInterval(pollRef.current);
+                        pollRef.current = null;
+                        setTrainingStatus(false);
+                        setBanner({ type: 'success', message: st.message || 'Model retraining completed.' });
+                        await fetchSystemData();
+                    } else if (st.status === 'failed') {
+                        clearInterval(pollRef.current);
+                        pollRef.current = null;
+                        setTrainingStatus(false);
+                        setBanner({ type: 'error', message: st.message || 'Model retraining failed.' });
+                    }
+                } catch {
+                    clearInterval(pollRef.current);
+                    pollRef.current = null;
+                    setTrainingStatus(false);
+                }
+            }, 2000);
         } catch (err) {
-            console.error("Retrain failure", err);
-        } finally {
             setTrainingStatus(false);
+            setBanner({
+                type: 'error',
+                message: err.response?.data?.detail || 'Could not start retraining.',
+            });
         }
     };
 
-    const handleRollback = async (version_ts) => {
-        if (!window.confirm("Revert systemic intelligence to previous state?")) return;
-        setRollbackStatus(version_ts);
+    const executeRollback = async (versionId) => {
+        setConfirmAction(null);
+        setRollbackStatus(versionId);
+        setBanner(null);
         try {
-            await api.post(`/models/rollback/${version_ts}`);
+            await api.post(`/models/rollback/${encodeURIComponent(versionId)}`);
+            setBanner({ type: 'success', message: `Successfully rolled back models to ${versionId}.` });
             await fetchSystemData();
         } catch (err) {
-            console.error("Rollback failure", err);
+            setBanner({
+                type: 'error',
+                message: err.response?.data?.detail || 'Model rollback failed.',
+            });
         } finally {
             setRollbackStatus(null);
         }
     };
 
+    if (loading) {
+        return (
+            <div className="animate-fade-in">
+                <PageHeader
+                    eyebrow="Model Governance"
+                    title="AI Control"
+                    subtitle="Manage systemic intelligence lifecycles, artifact snapshots, and historical rollbacks."
+                />
+                <div className="split-grid-balanced">
+                    <SkeletonPanel height={300} />
+                    <SkeletonPanel height={300} />
+                </div>
+            </div>
+        );
+    }
+
+    const validatorFeatures = stats?.models?.validator?.n_features ?? stats?.models?.features?.feature_count ?? '--';
+    const datasetRows = stats?.dataset?.rows ?? 0;
+
     return (
         <div className="animate-fade-in">
-            <header style={{ marginBottom: '3rem' }}>
-                <h1 style={{ marginBottom: '0.25rem' }}>AI Control</h1>
-                <p style={{ color: 'var(--text-muted)', fontSize: '1rem' }}>Manage systemic intelligence lifecycles and historical rollbacks.</p>
-            </header>
+            <PageHeader
+                eyebrow="Model Governance & Rollback"
+                title="AI Control"
+                subtitle="Monitor active model telemetry, initiate retraining cycles, and revert artifact snapshots."
+            />
 
-            <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: '2rem' }}>
-                
+            {banner && (
+                <StatusBanner
+                    type={banner.type}
+                    message={banner.message}
+                    onDismiss={() => setBanner(null)}
+                />
+            )}
+
+            <div className="split-grid-balanced">
                 {/* Version History */}
                 <div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '1.5rem' }}>
-                        <History size={20} color="var(--accent-blue)" />
-                        <h2 style={{ fontSize: '1.25rem', fontWeight: 700, margin: 0 }}>Temporal Weights</h2>
+                    <div className="section-header">
+                        <div className="section-header-title">
+                            <History size={18} color="var(--accent-blue)" />
+                            <h2>Temporal Weights</h2>
+                        </div>
+                        <span className="badge badge-neutral">{modelVersions.length} snapshots</span>
                     </div>
-                    
-                    <div className="glass-panel" style={{ padding: '0.5rem' }}>
+
+                    <div className="glass-panel" style={{ overflow: 'hidden' }}>
                         {modelVersions.length === 0 ? (
-                            <div style={{ padding: '3rem', textAlign: 'center', color: 'var(--text-muted)' }}>No historical versions found.</div>
+                            <EmptyState
+                                icon={<History size={24} />}
+                                title="No Model Snapshots Found"
+                                description="Run a training cycle to record versioned model weights."
+                            />
                         ) : (
-                            <div style={{ display: 'flex', flexDirection: 'column' }}>
-                                {modelVersions.map((v, i) => (
-                                    <div key={v} style={{ 
-                                        padding: '1.25rem', 
-                                        borderBottom: i === modelVersions.length - 1 ? 'none' : '1px solid var(--border-light)',
-                                        display: 'flex',
-                                        justifyContent: 'space-between',
-                                        alignItems: 'center',
-                                        backgroundColor: i === 0 ? 'rgba(59, 130, 246, 0.03)' : 'transparent'
-                                    }}>
-                                        <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
-                                            <div style={{ width: '8px', height: '8px', borderRadius: '50%', backgroundColor: i === 0 ? 'var(--accent-blue)' : 'var(--text-muted)' }} />
-                                            <div>
-                                                <div style={{ fontSize: '0.875rem', fontWeight: 600 }}>{new Date(parseInt(v) * 1000).toLocaleString()}</div>
-                                                <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>{i === 0 ? 'Current Active State' : 'Legacy Snapshot'}</div>
+                            <div>
+                                {modelVersions.map((v, i) => {
+                                    const versionId = typeof v === 'string' ? v : v.version;
+                                    const artifactCount = typeof v === 'object' && Array.isArray(v.artifacts) ? v.artifacts.length : null;
+                                    const isActive = i === 0;
+                                    return (
+                                        <div
+                                            key={versionId}
+                                            style={{
+                                                padding: '1.05rem 1.25rem',
+                                                borderBottom: i === modelVersions.length - 1 ? 'none' : '1px solid var(--border-subtle)',
+                                                display: 'flex',
+                                                justifyContent: 'space-between',
+                                                alignItems: 'center',
+                                                gap: '1rem',
+                                                backgroundColor: isActive ? 'var(--accent-primary-soft)' : 'transparent',
+                                            }}
+                                        >
+                                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem', minWidth: 0 }}>
+                                                <div
+                                                    style={{
+                                                        width: '9px',
+                                                        height: '9px',
+                                                        borderRadius: '50%',
+                                                        flexShrink: 0,
+                                                        backgroundColor: isActive ? 'var(--status-approved)' : 'var(--text-muted)',
+                                                    }}
+                                                />
+                                                <div style={{ minWidth: 0 }}>
+                                                    <div className="tabular" style={{ fontSize: '0.88rem', fontWeight: 700, color: 'var(--text-primary)' }}>
+                                                        {formatVersionTimestamp(versionId)}
+                                                    </div>
+                                                    <div className="tabular" style={{ fontSize: '0.73rem', color: 'var(--text-muted)', marginTop: '2px' }}>
+                                                        {versionId}
+                                                        {artifactCount !== null ? ` • ${artifactCount} artifacts` : ''} •{' '}
+                                                        {isActive ? 'Current Active State' : 'Legacy Snapshot'}
+                                                    </div>
+                                                </div>
                                             </div>
+
+                                            {!isActive ? (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setConfirmAction({ type: 'rollback', versionId })}
+                                                    disabled={rollbackStatus !== null}
+                                                    className="btn btn-sm"
+                                                >
+                                                    {rollbackStatus === versionId ? (
+                                                        <RefreshCw className="animate-spin" size={13} />
+                                                    ) : (
+                                                        <RotateCcw size={13} />
+                                                    )}
+                                                    Rollback
+                                                </button>
+                                            ) : (
+                                                <span className="badge badge-success">Active</span>
+                                            )}
                                         </div>
-                                        
-                                        {i !== 0 ? (
-                                            <button 
-                                                onClick={() => handleRollback(v)}
-                                                disabled={rollbackStatus !== null}
-                                                className="btn"
-                                                style={{ padding: '0.4rem 0.75rem', fontSize: '0.75rem', border: '1px solid var(--border-light)' }}
-                                            >
-                                                {rollbackStatus === v ? <RefreshCw className="animate-spin" size={14} /> : <RotateCcw size={14} />}
-                                                Rollback
-                                            </button>
-                                        ) : (
-                                            <span className="badge badge-success">Active</span>
-                                        )}
-                                    </div>
-                                ))}
+                                    );
+                                })}
                             </div>
                         )}
                     </div>
                 </div>
 
-                {/* Operations */}
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '2rem' }}>
-                    
-                    <div className="glass-panel" style={{ padding: '2rem' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '1.5rem' }}>
-                            <Zap size={20} color="var(--warning)" />
-                            <h2 style={{ fontSize: '1.125rem', fontWeight: 700, margin: 0 }}>Operations</h2>
+                {/* Operations & Telemetry */}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
+                    <div className="section-card">
+                        <div className="section-header">
+                            <div className="section-header-title">
+                                <Zap size={18} color="var(--status-flagged)" />
+                                <h2>Operations</h2>
+                            </div>
                         </div>
-                        <p style={{ fontSize: '0.875rem', color: 'var(--text-secondary)', lineHeight: 1.6, marginBottom: '2rem' }}>
-                            Re-initialize the XGBoost training pipeline. This will consume the current baseline artifacts to calibrate systemic risk scoring weights.
+                        <p style={{ fontSize: '0.86rem', color: 'var(--text-secondary)', lineHeight: 1.6, marginBottom: '1.25rem' }}>
+                            Re-initialize the Random Forest validator, XGBoost enrollment forecaster, and Isolation Forest anomaly detector on the active corpus (<strong className="tabular">{datasetRows.toLocaleString()}</strong> schools).
                         </p>
-                        <button 
-                            className="btn btn-primary" 
-                            style={{ width: '100%', justifyContent: 'center', padding: '0.875rem' }} 
-                            onClick={triggerRetrain}
+                        <button
+                            type="button"
+                            className="btn btn-primary"
+                            style={{ width: '100%' }}
+                            onClick={() => setConfirmAction({ type: 'retrain' })}
                             disabled={trainingStatus}
                         >
-                            {trainingStatus ? <Activity className="animate-spin" size={18} /> : <PlayCircle size={18} />}
-                            {trainingStatus ? 'Processing Neural Weights...' : 'Initiate Full Retraining'}
+                            {trainingStatus ? <Activity className="animate-spin" size={16} /> : <PlayCircle size={16} />}
+                            {trainingStatus ? 'Training Models...' : 'Initiate Full Retraining'}
                         </button>
                     </div>
 
-                    <div className="glass-panel" style={{ padding: '2rem' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '1.5rem' }}>
-                            <ShieldAlert size={20} color="var(--accent-purple)" />
-                            <h2 style={{ fontSize: '1.125rem', fontWeight: 700, margin: 0 }}>Anomaly pulse</h2>
-                        </div>
-                        
-                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1.5rem' }}>
-                            <div className="glass-card" style={{ padding: '1rem', textAlign: 'center' }}>
-                                <div style={{ fontSize: '0.7rem', fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase', marginBottom: '0.5rem' }}>Global Variance</div>
-                                <div style={{ fontSize: '1.75rem', fontWeight: 800, color: 'var(--warning)' }}>
-                                    {(anomalies?.global_anomaly_fraction * 100 || 0).toFixed(1)}%
-                                </div>
+                    <div className="section-card">
+                        <div className="section-header">
+                            <div className="section-header-title">
+                                <ShieldAlert size={18} color="var(--accent-purple)" />
+                                <h2>Model Telemetry</h2>
                             </div>
-                            <div className="glass-card" style={{ padding: '1rem', textAlign: 'center' }}>
-                                <div style={{ fontSize: '0.7rem', fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase', marginBottom: '0.5rem' }}>Flagged Grids</div>
-                                <div style={{ fontSize: '1.75rem', fontWeight: 800 }}>
-                                    {anomalies?.highest_density_anomaly_clusters || 0}
-                                </div>
-                            </div>
+                            <span className="badge badge-success">Synchronized</span>
                         </div>
-                        
-                        <div style={{ marginTop: '1.5rem', fontSize: '0.75rem', color: 'var(--text-muted)', lineHeight: 1.5 }}>
-                            Isolation Forest unsupervised scan is active. Monitoring for multi-dimensional reporting inconsistencies in real-time.
-                        </div>
-                    </div>
 
+                        <div className="kpi-grid kpi-grid-2" style={{ marginBottom: '1rem' }}>
+                            <KpiCard label="Active Features" value={validatorFeatures} />
+                            <KpiCard label="Training Rows" value={datasetRows.toLocaleString()} />
+                        </div>
+
+                        <p style={{ margin: 0, fontSize: '0.78rem', color: 'var(--text-muted)', lineHeight: 1.55 }}>
+                            Isolation Forest unsupervised anomaly scan and Random Forest validator are synchronized with the active artifact snapshot.
+                        </p>
+                    </div>
                 </div>
             </div>
+
+            <ConfirmDialog
+                open={Boolean(confirmAction)}
+                title={
+                    confirmAction?.type === 'rollback'
+                        ? `Rollback to Snapshot ${confirmAction.versionId}?`
+                        : 'Initiate Full Model Retraining?'
+                }
+                description={
+                    confirmAction?.type === 'rollback'
+                        ? `This reverts active validator, forecaster, and anomaly detector artifacts back to ${confirmAction.versionId}.`
+                        : 'This starts a background retraining pipeline across all ML underwriting models using the current dataset.'
+                }
+                confirmLabel={confirmAction?.type === 'rollback' ? 'Confirm Rollback' : 'Start Retraining'}
+                tone={confirmAction?.type === 'rollback' ? 'danger' : 'warning'}
+                onConfirm={() => {
+                    if (confirmAction?.type === 'rollback') {
+                        executeRollback(confirmAction.versionId);
+                    } else {
+                        executeRetrain();
+                    }
+                }}
+                onCancel={() => setConfirmAction(null)}
+            />
         </div>
     );
 };

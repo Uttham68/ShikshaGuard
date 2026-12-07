@@ -21,6 +21,6 @@ httpx
 # Utilities
 python-dotenv
 python-jose[cryptography]
-passlib[bcrypt]
+bcrypt
 slowapi
 alembic

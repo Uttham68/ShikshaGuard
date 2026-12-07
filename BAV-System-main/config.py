@@ -4,10 +4,13 @@ Never hardcode paths or thresholds anywhere else.
 """
 
 import os
+import logging
 from pathlib import Path
 from dotenv import load_dotenv
 
 load_dotenv()
+
+_config_log = logging.getLogger(__name__)
 
 # ─────────────────────────────────────────────
 # PATHS
@@ -40,7 +43,19 @@ AI_MODEL           = os.getenv("AI_MODEL", "meta-llama/llama-3.1-8b-instruct:fre
 # ─────────────────────────────────────────────
 # SECURITY — all from environment
 # ─────────────────────────────────────────────
-JWT_SECRET_KEY = os.getenv("JWT_SECRET_KEY", "CHANGE-THIS-IN-PRODUCTION-USE-RANDOM-256-BIT-KEY")
+ENV = os.getenv("ENV", "development").lower()
+_DEFAULT_JWT_SECRET = "CHANGE-THIS-IN-PRODUCTION-USE-RANDOM-256-BIT-KEY"
+JWT_SECRET_KEY = os.getenv("JWT_SECRET_KEY", _DEFAULT_JWT_SECRET)
+if ENV == "production" and (
+    not os.getenv("JWT_SECRET_KEY")
+    or len(JWT_SECRET_KEY) < 32
+    or _DEFAULT_JWT_SECRET in JWT_SECRET_KEY
+):
+    raise RuntimeError(
+        "JWT_SECRET_KEY must be set to a strong >=32-character secret when ENV=production"
+    )
+if JWT_SECRET_KEY == _DEFAULT_JWT_SECRET:
+    _config_log.warning("Using default development JWT_SECRET_KEY; set JWT_SECRET_KEY in .env for production.")
 JWT_EXPIRE_HOURS = int(os.getenv("JWT_EXPIRE_HOURS", "8"))
 
 # Default admin credentials — ONLY used for initial seed, sourced from env
@@ -50,9 +65,15 @@ DEFAULT_ADMIN_PASSWORD = os.getenv("DEFAULT_ADMIN_PASSWORD", "")  # empty = no d
 # ─────────────────────────────────────────────
 # SERVER
 # ─────────────────────────────────────────────
-CORS_ORIGINS = os.getenv("CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000").split(",")
-DATABASE_URL_OVERRIDE = os.getenv("DATABASE_URL", "")  # set to postgres:// in production
-RATE_LIMIT_PER_MINUTE = int(os.getenv("RATE_LIMIT_PER_MINUTE", "30"))
+CORS_ORIGINS = [
+    origin.strip()
+    for origin in os.getenv(
+        "CORS_ORIGINS",
+        "http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173,http://127.0.0.1:5173",
+    ).split(",")
+    if origin.strip() and origin.strip() != "*"
+]
+RATE_LIMIT_PER_MINUTE = int(os.getenv("RATE_LIMIT_PER_MINUTE", "120"))
 
 # ─────────────────────────────────────────────
 # PTR THRESHOLDS (Samagra Shiksha norms)
@@ -61,6 +82,7 @@ PTR_THRESHOLDS = {
     "primary":       30,   # Classes 1-5
     "upper_primary": 35,   # Classes 6-8
     "secondary":     35,   # Classes 9-10
+    "composite":     35,   # Combined / large primary
 }
 
 PTR_REJECT_MULTIPLIER = 1.5   # PTR > threshold × 1.5 → Reject

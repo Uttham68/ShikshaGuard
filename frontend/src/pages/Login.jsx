@@ -43,7 +43,7 @@ const Login = ({ onLoginSuccess }) => {
     const handleSubmit = async (e) => {
         e.preventDefault();
         setStatus({ loading: true, error: null });
-        
+
         const formData = new URLSearchParams();
         formData.append('username', credentials.username);
         formData.append('password', credentials.password);
@@ -52,20 +52,21 @@ const Login = ({ onLoginSuccess }) => {
             const response = await api.post('/auth/login', formData, {
                 headers: { 'Content-Type': 'application/x-www-form-urlencoded' }
             });
-            
+
             const { access_token, role, full_name, school_pseudocode } = response.data;
-            
+
             localStorage.setItem('token', access_token);
             localStorage.setItem('role', role);
-            if(full_name) localStorage.setItem('full_name', full_name);
-            if(school_pseudocode) localStorage.setItem('school_pseudocode', school_pseudocode);
+            if (full_name) localStorage.setItem('full_name', full_name);
+            else localStorage.removeItem('full_name');
+            if (school_pseudocode) localStorage.setItem('school_pseudocode', school_pseudocode);
+            else localStorage.removeItem('school_pseudocode');
 
-            onLoginSuccess({ role, school: school_pseudocode });
-            
+            onLoginSuccess({ role, school: school_pseudocode, fullName: full_name });
         } catch (err) {
-            setStatus({ 
-                loading: false, 
-                error: err.response?.data?.detail || "Connection failed. Is the backend running?" 
+            setStatus({
+                loading: false,
+                error: err.response?.data?.detail || 'Connection failed. Is the backend running?'
             });
         }
     };
@@ -75,15 +76,16 @@ const Login = ({ onLoginSuccess }) => {
         setStatus({ loading: true, error: null });
 
         if (registerData.password !== registerData.confirm_password) {
-            setStatus({ loading: false, error: 'Passwords do not match!' });
+            setStatus({ loading: false, error: 'Passwords do not match.' });
             return;
         }
 
         if (!registerData.school_pseudocode || !registerData.username || !registerData.password || !registerData.full_name) {
-            setStatus({ loading: false, error: 'Please fill all required fields!' });
+            setStatus({ loading: false, error: 'Please fill all required fields.' });
             return;
         }
 
+        let registered = false;
         try {
             await api.post('/auth/register-principal', {
                 full_name: registerData.full_name,
@@ -91,13 +93,8 @@ const Login = ({ onLoginSuccess }) => {
                 username: registerData.username,
                 password: registerData.password
             });
+            registered = true;
 
-            setStatus({ 
-                loading: false, 
-                error: null 
-            });
-            
-            // Auto-login after successful registration
             const formData = new URLSearchParams();
             formData.append('username', registerData.username);
             formData.append('password', registerData.password);
@@ -107,18 +104,30 @@ const Login = ({ onLoginSuccess }) => {
             });
 
             const { access_token, role, full_name, school_pseudocode } = loginResponse.data;
-            
+
             localStorage.setItem('token', access_token);
             localStorage.setItem('role', role);
-            localStorage.setItem('full_name', full_name);
-            localStorage.setItem('school_pseudocode', school_pseudocode);
+            if (full_name) localStorage.setItem('full_name', full_name);
+            else localStorage.removeItem('full_name');
+            if (school_pseudocode) localStorage.setItem('school_pseudocode', school_pseudocode);
+            else localStorage.removeItem('school_pseudocode');
 
-            onLoginSuccess({ role, school: school_pseudocode });
+            onLoginSuccess({ role, school: school_pseudocode, fullName: full_name });
         } catch (err) {
-            setStatus({ 
-                loading: false, 
-                error: err.response?.data?.detail || "Registration failed. Please try again." 
-            });
+            if (registered) {
+                setIsRegisterMode(false);
+                setActiveRole('principal');
+                setCredentials({ username: registerData.username, password: '' });
+                setStatus({
+                    loading: false,
+                    error: 'Account created! Please sign in with your new credentials.'
+                });
+            } else {
+                setStatus({
+                    loading: false,
+                    error: err.response?.data?.detail || 'Registration failed. Please try again.'
+                });
+            }
         }
     };
 
@@ -130,28 +139,42 @@ const Login = ({ onLoginSuccess }) => {
     return (
         <div className="login-container">
             <div className="login-background" />
-            
+
             <div className="login-content">
-                {/* Left: Header Section */}
                 <div className="login-left">
                     <div className="login-header">
+                        <div className="gov-emblem-pill">
+                            <ShieldCheck size={14} />
+                            <span>Ministry of Education • Samagra Shiksha</span>
+                        </div>
                         <div className="login-logo-wrapper">
                             <div className="login-logo">
                                 <img src="/SG.png" alt="ShikshaGuard Logo" style={{ width: '100%', height: '100%', objectFit: 'contain' }} />
                             </div>
                         </div>
-                        <h1 className="login-title">Welcome to ShikshaGaurd</h1>
-                        <p className="login-subtitle">Intelligent School Infrastructure Assessment System</p>
+                        <h1 className="login-title">ShikshaGuard Portal</h1>
+                        <p className="login-subtitle">
+                            Official School Infrastructure Assessment, Budget Validation &amp; UDISE+ Governance Platform.
+                        </p>
+                        <div className="gov-trust-badges">
+                            <span className="gov-trust-chip">
+                                <ShieldCheck size={15} color="var(--status-approved)" /> UDISE+ Verified
+                            </span>
+                            <span className="gov-trust-chip">
+                                <GraduationCap size={15} color="var(--accent-blue)" /> SOR &amp; AI Audited
+                            </span>
+                            <span className="gov-trust-chip">
+                                <User size={15} color="var(--accent-amber)" /> Role-Based Access
+                            </span>
+                        </div>
                     </div>
                 </div>
 
-                {/* Right: Login Card */}
                 <div className="login-right">
                     <div className="login-card">
                         {!isRegisterMode ? (
                             <>
-                                {/* Role Selection */}
-                                <div className="role-selector">
+                                <div className="role-selector" role="tablist" aria-label="Select portal role">
                                     {roleOptions.map((role) => {
                                         const IconComponent = role.icon;
                                         const isActive = activeRole === role.id;
@@ -159,12 +182,14 @@ const Login = ({ onLoginSuccess }) => {
                                             <button
                                                 key={role.id}
                                                 type="button"
+                                                role="tab"
+                                                aria-selected={isActive}
                                                 className={`role-button ${isActive ? 'active' : ''}`}
                                                 onClick={() => handleRoleSwitch(role.id)}
                                             >
                                                 <div className="role-button-content">
-                                                    <IconComponent 
-                                                        size={20} 
+                                                    <IconComponent
+                                                        size={18}
                                                         color={isActive ? role.color : 'var(--text-muted)'}
                                                     />
                                                     <span>{role.label}</span>
@@ -174,16 +199,15 @@ const Login = ({ onLoginSuccess }) => {
                                     })}
                                 </div>
 
-                                {/* Form */}
                                 <form onSubmit={handleSubmit} className="login-form">
-                                    {/* Username Field */}
                                     <div className="form-group">
-                                        <label className="form-label">
-                                            <User size={16} />
+                                        <label className="form-label" htmlFor="login-username">
+                                            <User size={15} />
                                             <span>Username</span>
                                         </label>
                                         <div className={`input-wrapper ${focusedField === 'username' ? 'focused' : ''}`}>
                                             <input
+                                                id="login-username"
                                                 type="text"
                                                 name="username"
                                                 className="login-input"
@@ -197,14 +221,14 @@ const Login = ({ onLoginSuccess }) => {
                                         </div>
                                     </div>
 
-                                    {/* Password Field */}
                                     <div className="form-group">
-                                        <label className="form-label">
-                                            <Key size={16} />
+                                        <label className="form-label" htmlFor="login-password">
+                                            <Key size={15} />
                                             <span>Password</span>
                                         </label>
                                         <div className={`input-wrapper ${focusedField === 'password' ? 'focused' : ''}`}>
                                             <input
+                                                id="login-password"
                                                 type={showPassword ? 'text' : 'password'}
                                                 name="password"
                                                 className="login-input"
@@ -219,22 +243,21 @@ const Login = ({ onLoginSuccess }) => {
                                                 type="button"
                                                 className="password-toggle"
                                                 onClick={() => setShowPassword(!showPassword)}
+                                                aria-label={showPassword ? 'Hide password' : 'Show password'}
                                                 title={showPassword ? 'Hide password' : 'Show password'}
                                             >
-                                                {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                                                {showPassword ? <EyeOff size={17} /> : <Eye size={17} />}
                                             </button>
                                         </div>
                                     </div>
 
-                                    {/* Error Message */}
                                     {status.error && (
-                                        <div className="error-alert">
-                                            <AlertCircle size={18} />
+                                        <div className="error-alert" role="alert">
+                                            <AlertCircle size={17} style={{ flexShrink: 0 }} />
                                             <span>{status.error}</span>
                                         </div>
                                     )}
 
-                                    {/* Submit Button */}
                                     <button
                                         type="submit"
                                         className="login-button"
@@ -242,35 +265,28 @@ const Login = ({ onLoginSuccess }) => {
                                     >
                                         {status.loading ? (
                                             <>
-                                                <Loader size={18} className="spinner" />
+                                                <Loader size={17} className="spinner" />
                                                 <span>Authenticating...</span>
                                             </>
                                         ) : (
                                             <>
-                                                <span>Sign In</span>
-                                                <ArrowRight size={18} />
+                                                <span>Sign In as {activeRole === 'admin' ? 'Administrator' : 'Principal'}</span>
+                                                <ArrowRight size={17} />
                                             </>
                                         )}
                                     </button>
 
-                                    {/* Register Link for Principals */}
                                     {activeRole === 'principal' && (
-                                        <div className="register-footer" style={{ textAlign: 'center', marginTop: '0.8rem', paddingTop: '0.8rem', borderTop: '1px solid var(--border-light)' }}>
-                                            <p style={{ fontSize: '0.875rem', color: 'var(--text-secondary)', marginBottom: '0.5rem' }}>New Principal?</p>
+                                        <div className="register-footer">
+                                            <p style={{ fontSize: '0.84rem', color: 'var(--text-secondary)', marginBottom: '0.45rem' }}>
+                                                New Principal?
+                                            </p>
                                             <button
                                                 type="button"
+                                                className="register-link-btn"
                                                 onClick={() => {
                                                     setIsRegisterMode(true);
                                                     setStatus({ loading: false, error: null });
-                                                }}
-                                                style={{
-                                                    background: 'transparent',
-                                                    border: 'none',
-                                                    color: 'var(--accent-blue)',
-                                                    fontWeight: 600,
-                                                    cursor: 'pointer',
-                                                    fontSize: '0.95rem',
-                                                    textDecoration: 'underline'
                                                 }}
                                             >
                                                 Create Account with UDISE
@@ -281,21 +297,24 @@ const Login = ({ onLoginSuccess }) => {
                             </>
                         ) : (
                             <>
-                                {/* Registration Form */}
-                                <div style={{ marginBottom: '1.5rem', gridColumn: '1 / -1' }}>
-                                    <h2 style={{ fontSize: '1.5rem', fontWeight: 700, marginBottom: '0.5rem' }}>Register as Principal</h2>
-                                    <p style={{ color: 'var(--text-secondary)', fontSize: '0.875rem' }}>Create your account using your school's UDISE code</p>
+                                <div style={{ marginBottom: '1.35rem' }}>
+                                    <h2 style={{ fontSize: '1.35rem', fontWeight: 800, margin: '0 0 0.3rem' }}>
+                                        Register as Principal
+                                    </h2>
+                                    <p style={{ color: 'var(--text-secondary)', fontSize: '0.85rem', margin: 0 }}>
+                                        Create your account using your school&apos;s UDISE code
+                                    </p>
                                 </div>
 
                                 <form onSubmit={handleRegisterSubmit} className="login-form">
-                                    {/* Full Name */}
                                     <div className="form-group">
-                                        <label className="form-label">
-                                            <User size={16} />
+                                        <label className="form-label" htmlFor="reg-fullname">
+                                            <User size={15} />
                                             <span>Full Name</span>
                                         </label>
                                         <div className={`input-wrapper ${focusedField === 'full_name' ? 'focused' : ''}`}>
                                             <input
+                                                id="reg-fullname"
                                                 type="text"
                                                 name="full_name"
                                                 className="login-input"
@@ -309,18 +328,18 @@ const Login = ({ onLoginSuccess }) => {
                                         </div>
                                     </div>
 
-                                    {/* UDISE Code */}
                                     <div className="form-group">
-                                        <label className="form-label" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                                            <ShieldCheck size={16} />
+                                        <label className="form-label" htmlFor="reg-udise">
+                                            <ShieldCheck size={15} />
                                             <span>School UDISE Code</span>
-                                            <span style={{ color: 'var(--danger)', fontWeight: 700 }}>*</span>
+                                            <span style={{ color: 'var(--status-rejected)', fontWeight: 700 }}>*</span>
                                         </label>
                                         <div className={`input-wrapper ${focusedField === 'school_pseudocode' ? 'focused' : ''}`}>
                                             <input
+                                                id="reg-udise"
                                                 type="text"
                                                 name="school_pseudocode"
-                                                className="login-input"
+                                                className="login-input tabular"
                                                 placeholder="e.g., 1003076"
                                                 required
                                                 value={registerData.school_pseudocode}
@@ -331,17 +350,17 @@ const Login = ({ onLoginSuccess }) => {
                                                 title="UDISE must be numeric"
                                             />
                                         </div>
-                                        <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.25rem' }}>This UDISE will be locked in your proposals for security.</p>
+                                        <p className="field-hint">This UDISE code will be locked to your proposals.</p>
                                     </div>
 
-                                    {/* Username */}
                                     <div className="form-group">
-                                        <label className="form-label">
-                                            <User size={16} />
+                                        <label className="form-label" htmlFor="reg-username">
+                                            <User size={15} />
                                             <span>Username</span>
                                         </label>
                                         <div className={`input-wrapper ${focusedField === 'username' ? 'focused' : ''}`}>
                                             <input
+                                                id="reg-username"
                                                 type="text"
                                                 name="username"
                                                 className="login-input"
@@ -355,18 +374,19 @@ const Login = ({ onLoginSuccess }) => {
                                         </div>
                                     </div>
 
-                                    {/* Password */}
                                     <div className="form-group">
-                                        <label className="form-label">
-                                            <Key size={16} />
+                                        <label className="form-label" htmlFor="reg-password">
+                                            <Key size={15} />
                                             <span>Password</span>
                                         </label>
                                         <div className={`input-wrapper ${focusedField === 'password' ? 'focused' : ''}`}>
                                             <input
+                                                id="reg-password"
                                                 type={showRegisterPassword ? 'text' : 'password'}
                                                 name="password"
                                                 className="login-input"
-                                                placeholder="Enter a strong password"
+                                                placeholder="Minimum 6 characters"
+                                                minLength={6}
                                                 required
                                                 value={registerData.password}
                                                 onChange={handleRegisterChange}
@@ -377,21 +397,22 @@ const Login = ({ onLoginSuccess }) => {
                                                 type="button"
                                                 className="password-toggle"
                                                 onClick={() => setShowRegisterPassword(!showRegisterPassword)}
+                                                aria-label={showRegisterPassword ? 'Hide password' : 'Show password'}
                                                 title={showRegisterPassword ? 'Hide password' : 'Show password'}
                                             >
-                                                {showRegisterPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                                                {showRegisterPassword ? <EyeOff size={17} /> : <Eye size={17} />}
                                             </button>
                                         </div>
                                     </div>
 
-                                    {/* Confirm Password */}
                                     <div className="form-group">
-                                        <label className="form-label">
-                                            <Key size={16} />
+                                        <label className="form-label" htmlFor="reg-confirm">
+                                            <Key size={15} />
                                             <span>Confirm Password</span>
                                         </label>
                                         <div className={`input-wrapper ${focusedField === 'confirm_password' ? 'focused' : ''}`}>
                                             <input
+                                                id="reg-confirm"
                                                 type={showRegisterConfirmPassword ? 'text' : 'password'}
                                                 name="confirm_password"
                                                 className="login-input"
@@ -406,22 +427,21 @@ const Login = ({ onLoginSuccess }) => {
                                                 type="button"
                                                 className="password-toggle"
                                                 onClick={() => setShowRegisterConfirmPassword(!showRegisterConfirmPassword)}
+                                                aria-label={showRegisterConfirmPassword ? 'Hide password' : 'Show password'}
                                                 title={showRegisterConfirmPassword ? 'Hide password' : 'Show password'}
                                             >
-                                                {showRegisterConfirmPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                                                {showRegisterConfirmPassword ? <EyeOff size={17} /> : <Eye size={17} />}
                                             </button>
                                         </div>
                                     </div>
 
-                                    {/* Error Message */}
                                     {status.error && (
-                                        <div className="error-alert">
-                                            <AlertCircle size={18} />
+                                        <div className="error-alert" role="alert">
+                                            <AlertCircle size={17} style={{ flexShrink: 0 }} />
                                             <span>{status.error}</span>
                                         </div>
                                     )}
 
-                                    {/* Submit Button */}
                                     <button
                                         type="submit"
                                         className="login-button"
@@ -429,21 +449,21 @@ const Login = ({ onLoginSuccess }) => {
                                     >
                                         {status.loading ? (
                                             <>
-                                                <Loader size={18} className="spinner" />
+                                                <Loader size={17} className="spinner" />
                                                 <span>Creating Account...</span>
                                             </>
                                         ) : (
                                             <>
-                                                <span>Register</span>
-                                                <ArrowRight size={18} />
+                                                <span>Create Principal Account</span>
+                                                <ArrowRight size={17} />
                                             </>
                                         )}
                                     </button>
 
-                                    {/* Back to Login */}
-                                    <div className="register-footer" style={{ textAlign: 'center', marginTop: '0.8rem', paddingTop: '0.8rem', borderTop: '1px solid var(--border-light)' }}>
+                                    <div className="register-footer">
                                         <button
                                             type="button"
+                                            className="register-link-btn"
                                             onClick={() => {
                                                 setIsRegisterMode(false);
                                                 setStatus({ loading: false, error: null });
@@ -455,17 +475,8 @@ const Login = ({ onLoginSuccess }) => {
                                                     confirm_password: ''
                                                 });
                                             }}
-                                            style={{
-                                                background: 'transparent',
-                                                border: 'none',
-                                                color: 'var(--accent-blue)',
-                                                fontWeight: 600,
-                                                cursor: 'pointer',
-                                                fontSize: '0.95rem',
-                                                textDecoration: 'underline'
-                                            }}
                                         >
-                                            Back to Login
+                                            Back to Sign In
                                         </button>
                                     </div>
                                 </form>
@@ -473,9 +484,8 @@ const Login = ({ onLoginSuccess }) => {
                         )}
                     </div>
 
-                    {/* Footer */}
                     <div className="login-footer">
-                        <p>Secure school administration platform powered by AI</p>
+                        <p>Samagra Shiksha AI Underwriting &amp; Infrastructure Compliance Gateway</p>
                     </div>
                 </div>
             </div>
