@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useRef } from 'react';
+import React, { useEffect, useState, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import {
     FileSearch,
@@ -7,7 +7,6 @@ import {
     XCircle,
     AlertTriangle,
     CheckCircle2,
-    Sliders,
     ChevronRight,
     Trash2,
     ShieldAlert,
@@ -69,11 +68,7 @@ const ProposalsList = () => {
         data: null,
         error: null,
         currentId: null,
-        simulation: { rooms: 0, teachers: 0, delta: null, loading: false, error: null },
     });
-
-    const simTimerRef = useRef(null);
-    const simSeqRef = useRef(0);
 
     const fetchProposals = useCallback(async (isManualRefresh = false) => {
         if (isManualRefresh) setRefreshing(true);
@@ -101,9 +96,6 @@ const ProposalsList = () => {
 
     useEffect(() => {
         fetchProposals(false);
-        return () => {
-            if (simTimerRef.current) clearTimeout(simTimerRef.current);
-        };
     }, [fetchProposals]);
 
     const handleValidate = async (proposal_id) => {
@@ -120,7 +112,6 @@ const ProposalsList = () => {
             data: null,
             error: null,
             currentId: proposal_id,
-            simulation: { rooms: 0, teachers: 0, delta: null, loading: false, error: null },
         });
         try {
             const response = await api.post('/proposal/validate-by-id', { proposal_id });
@@ -215,57 +206,11 @@ const ProposalsList = () => {
         }
     };
 
-    const runSimulation = (rooms, teachers) => {
-        if (!modal.data || !modal.currentId) return;
-        const proposal = proposals.find((p) => p.proposal_id === modal.currentId);
-        if (!proposal) return;
-
-        setModal((prev) => ({
-            ...prev,
-            simulation: { ...prev.simulation, loading: true, error: null, rooms, teachers },
-        }));
-
-        if (simTimerRef.current) clearTimeout(simTimerRef.current);
-        const seq = ++simSeqRef.current;
-
-        simTimerRef.current = setTimeout(async () => {
-            try {
-                const params = {
-                    school_pseudocode: proposal.school_pseudocode,
-                    classrooms_to_add: rooms,
-                    teachers_to_add: teachers,
-                    intervention_type: proposal.intervention_type,
-                };
-                if (proposal.intervention_type === 'Digital') {
-                    params.devices_to_add = rooms * 10;
-                }
-                const response = await api.post('/planning/simulate', null, { params });
-                if (seq !== simSeqRef.current) return;
-                setModal((prev) => ({
-                    ...prev,
-                    simulation: { ...prev.simulation, loading: false, delta: response.data, error: null },
-                }));
-            } catch (err) {
-                if (seq !== simSeqRef.current) return;
-                setModal((prev) => ({
-                    ...prev,
-                    simulation: {
-                        ...prev.simulation,
-                        loading: false,
-                        error: err.response?.data?.detail || 'Simulation failed.',
-                    },
-                }));
-            }
-        }, 300);
-    };
-
     const selectedProposal = proposals.find((p) => p.proposal_id === modal.currentId);
     const verdict = modal.data?.verdict;
     const verdictTone = verdict === 'Accept' ? 'success' : verdict === 'Flag' ? 'warning' : 'danger';
-    const predictedRisk = modal.simulation.delta?.after?.risk_score ?? modal.data?.risk_score;
 
     const closeValidation = () => {
-        if (simTimerRef.current) clearTimeout(simTimerRef.current);
         setModal((prev) => ({ ...prev, isOpen: false }));
     };
 
@@ -287,11 +232,6 @@ const ProposalsList = () => {
 
     if (isAdmin && modal.isOpen) {
         const violations = modal.data?.violations || [];
-        const baselineRisk = typeof modal.data?.risk_score === 'number' ? modal.data.risk_score : null;
-        const riskDelta =
-            typeof baselineRisk === 'number' && typeof predictedRisk === 'number'
-                ? predictedRisk - baselineRisk
-                : null;
         const officialStatus = modal.data?.proposal_status || selectedProposal?.status || 'Pending';
 
         return (
@@ -566,77 +506,6 @@ const ProposalsList = () => {
                                         </div>
                                     )}
                                 </div>
-
-                                <aside className="simulation-panel">
-                                    <div className="section-heading">
-                                        <Sliders size={18} color="var(--accent-amber)" />
-                                        <h3>Impact Simulator</h3>
-                                    </div>
-
-                                    <div className="slider-group">
-                                        <div className="slider-label">
-                                            <span>
-                                                {selectedProposal?.intervention_type === 'Sanitation'
-                                                    ? 'Add Sanitation Units'
-                                                    : 'Add Classrooms'}
-                                            </span>
-                                            <strong className="tabular">+{modal.simulation.rooms}</strong>
-                                        </div>
-                                        <input
-                                            type="range"
-                                            min="0"
-                                            max="10"
-                                            step="1"
-                                            value={modal.simulation.rooms}
-                                            onChange={(e) =>
-                                                runSimulation(parseInt(e.target.value, 10), modal.simulation.teachers)
-                                            }
-                                        />
-                                    </div>
-
-                                    <div className="slider-group">
-                                        <div className="slider-label">
-                                            <span>Add Staff</span>
-                                            <strong className="tabular">+{modal.simulation.teachers}</strong>
-                                        </div>
-                                        <input
-                                            type="range"
-                                            min="0"
-                                            max="10"
-                                            step="1"
-                                            value={modal.simulation.teachers}
-                                            onChange={(e) =>
-                                                runSimulation(modal.simulation.rooms, parseInt(e.target.value, 10))
-                                            }
-                                        />
-                                    </div>
-
-                                    <div className="risk-preview">
-                                        <span>Predicted Risk Score</span>
-                                        {modal.simulation.loading ? (
-                                            <Activity className="animate-spin" size={26} color="var(--status-flagged)" />
-                                        ) : (
-                                            <strong className="tabular">
-                                                {typeof predictedRisk === 'number' ? predictedRisk.toFixed(1) : '--'}
-                                            </strong>
-                                        )}
-                                        {riskDelta !== null && Math.abs(riskDelta) >= 0.05 && !modal.simulation.loading && (
-                                            <span
-                                                className={`badge ${riskDelta < 0 ? 'badge-success' : 'badge-warning'} tabular`}
-                                            >
-                                                {riskDelta > 0 ? `+${riskDelta.toFixed(1)}` : riskDelta.toFixed(1)} pts vs baseline
-                                            </span>
-                                        )}
-                                        {modal.simulation.error ? (
-                                            <p style={{ color: 'var(--status-rejected)' }}>{modal.simulation.error}</p>
-                                        ) : (
-                                            <p>
-                                                {modal.simulation.delta?.impact?.recommendation ||
-                                                    'Move the sliders to preview how added resources reduce local risk.'}
-                                            </p>
-                                        )}
-                                    </div>
-                                </aside>
                             </div>
                         )
                     )}

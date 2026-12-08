@@ -430,8 +430,8 @@ def my_proposals(
     return {"proposals": result, "total": len(result)}
 
 
-@app.get("/")
-@app.get("/health")
+@app.api_route("/", methods=["GET", "HEAD"])
+@app.api_route("/health", methods=["GET", "HEAD"])
 def health(db: Session = Depends(get_db)):
     models_ready   = MODEL_VALIDATOR.exists() and MODEL_ANOMALY.exists()
     school_count   = db.query(School).count()
