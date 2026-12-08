@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import pandas as pd
-from sqlalchemy import create_engine, event, text
+from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.orm import sessionmaker
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -20,10 +20,15 @@ from app.database.models import Base, School
 log = logging.getLogger(__name__)
 
 _is_sqlite = DATABASE_URL.startswith("sqlite")
+_engine_kwargs = (
+    {"connect_args": {"check_same_thread": False}}
+    if _is_sqlite
+    else {"pool_pre_ping": True, "pool_recycle": 300}
+)
 engine = create_engine(
     DATABASE_URL,
-    connect_args={"check_same_thread": False} if _is_sqlite else {},
     echo=False,
+    **_engine_kwargs,
 )
 
 if _is_sqlite:
@@ -40,38 +45,29 @@ def init_db() -> None:
     """Create all tables and apply idempotent schema migrations. Safe to call repeatedly."""
     Base.metadata.create_all(bind=engine)
 
-    if _is_sqlite:
-        with engine.begin() as conn:
-            cols = {
-                row[1]
-                for row in conn.execute(text("PRAGMA table_info(proposals)")).fetchall()
-            }
-            if "smc_resolution_attached" not in cols:
-                conn.execute(
-                    text("ALTER TABLE proposals ADD COLUMN smc_resolution_attached BOOLEAN DEFAULT 1")
-                )
-            if "previous_grant_utilized" not in cols:
-                conn.execute(
-                    text("ALTER TABLE proposals ADD COLUMN previous_grant_utilized BOOLEAN")
-                )
-            if "admin_note" not in cols:
-                conn.execute(
-                    text("ALTER TABLE proposals ADD COLUMN admin_note TEXT")
-                )
-            if "decided_at" not in cols:
-                conn.execute(
-                    text("ALTER TABLE proposals ADD COLUMN decided_at DATETIME")
-                )
+    bool_default = "BOOLEAN DEFAULT 1" if _is_sqlite else "BOOLEAN DEFAULT TRUE"
+    dt_type = "DATETIME" if _is_sqlite else "TIMESTAMP"
 
-            # Deduplicate historical validation_results rows, keeping only the latest per proposal_id
-            conn.execute(
-                text(
-                    "DELETE FROM validation_results "
-                    "WHERE id NOT IN ("
-                    "  SELECT MAX(id) FROM validation_results GROUP BY proposal_id"
-                    ")"
-                )
+    with engine.begin() as conn:
+        cols = {c["name"] for c in inspect(conn).get_columns("proposals")}
+        if "smc_resolution_attached" not in cols:
+            conn.execute(text(f"ALTER TABLE proposals ADD COLUMN smc_resolution_attached {bool_default}"))
+        if "previous_grant_utilized" not in cols:
+            conn.execute(text("ALTER TABLE proposals ADD COLUMN previous_grant_utilized BOOLEAN"))
+        if "admin_note" not in cols:
+            conn.execute(text("ALTER TABLE proposals ADD COLUMN admin_note TEXT"))
+        if "decided_at" not in cols:
+            conn.execute(text(f"ALTER TABLE proposals ADD COLUMN decided_at {dt_type}"))
+
+        # Deduplicate historical validation_results rows, keeping only the latest per proposal_id
+        conn.execute(
+            text(
+                "DELETE FROM validation_results "
+                "WHERE id NOT IN ("
+                "  SELECT MAX(id) FROM validation_results GROUP BY proposal_id"
+                ")"
             )
+        )
     log.info("Database tables initialised")
 
 
@@ -149,7 +145,10 @@ def seed_schools(force: bool = False) -> int:
         updated = 0
 
         for _, row in df.iterrows():
-            data = {k: row[k] for k in available}
+            data = {
+                k: (row[k].item() if hasattr(row[k], "item") else row[k])
+                for k in available
+            }
             code = data["pseudocode"]
             if code in existing_map:
                 obj = existing_map[code]

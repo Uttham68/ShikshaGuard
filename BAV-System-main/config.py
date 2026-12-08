@@ -31,7 +31,12 @@ MODEL_FEATURES    = ARTIFACTS_DIR / "feature_names.joblib"
 MODEL_LABEL_ENC   = ARTIFACTS_DIR / "label_encoder.joblib"
 
 _sqlite_url = f"sqlite:///{BASE_DIR / 'shikshasgaurd.db'}"
-DATABASE_URL = os.getenv("DATABASE_URL", _sqlite_url)
+DATABASE_URL = os.getenv("DATABASE_URL", _sqlite_url).strip()
+# Hosted Postgres providers (Render, Neon, Supabase) may hand out legacy URL schemes.
+if DATABASE_URL.startswith("postgres://"):
+    DATABASE_URL = "postgresql+psycopg2://" + DATABASE_URL[len("postgres://"):]
+elif DATABASE_URL.startswith("postgresql://"):
+    DATABASE_URL = "postgresql+psycopg2://" + DATABASE_URL[len("postgresql://"):]
 
 # ─────────────────────────────────────────────
 # API KEYS — all from environment, never hardcoded

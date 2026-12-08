@@ -14,6 +14,7 @@ shap
 
 # Database
 sqlalchemy
+psycopg2-binary
 
 # AI (OpenRouter via standard HTTP)
 httpx
